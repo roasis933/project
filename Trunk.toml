@@ -1,0 +1,13 @@
+[build]
+target = "index.html"
+dist = "dist"
+public_url = "./"
+
+[watch]
+ignore = ["dist", "target", "e2e", "web/content.v1.json"]
+
+# 教材を検証してからバンドルする。教材に誤りがあればビルドも止まる。
+[[hooks]]
+stage = "pre_build"
+command = "cargo"
+command_arguments = ["run", "--quiet", "--package", "content-tool", "--", "build"]

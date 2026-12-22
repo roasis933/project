@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  # 公開は手動で deploy を選んだときだけ行う
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: GitHub Pages に公開する
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # ツールチェーンは rust-toolchain.toml に従う
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22.3
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --exclude engineer-mastery --all-targets -- -D warnings
+      - run: cargo clippy -p engineer-mastery --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo test --workspace --exclude engineer-mastery
+      - run: cargo run -p content-tool -- check
+      - run: trunk build --release --locked
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps webkit chromium
+          npx playwright test
+      - if: inputs.deploy
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    if: inputs.deploy
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v5

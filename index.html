@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <title>ENGINEER MASTERY</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="description" content="専門知識を、SNS感覚で。" />
+    <meta name="theme-color" content="#17171C" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="MASTERY" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="icon-180.png" />
+    <link rel="preload" href="content.v1.json" as="fetch" crossorigin="anonymous" />
+    <link data-trunk rel="css" href="web/style.css" />
+    <link data-trunk rel="copy-file" href="web/content.v1.json" />
+    <link data-trunk rel="copy-file" href="web/manifest.webmanifest" />
+    <link data-trunk rel="copy-file" href="web/sw.js" />
+    <link data-trunk rel="copy-file" href="web/icon.svg" />
+    <link data-trunk rel="copy-file" href="web/icon-180.png" />
+    <link data-trunk rel="copy-file" href="web/icon-512.png" />
+    <script data-trunk src="web/platform.js"></script>
+    <link data-trunk rel="rust" href="crates/app/Cargo.toml" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue" />
+  </head>
+  <body>
+    <div id="boot" aria-hidden="true">
+      <svg viewBox="0 0 100 100" width="72">
+        <path d="M0 0H50A50 50 0 0 1 0 50Z" fill="#FFC53A" />
+        <path d="M75 0A25 25 0 0 1 75 50A25 25 0 0 1 75 0Z" fill="#FF7A59" />
+        <path d="M0 50H50V75H25V100H0Z" fill="#6CCFE0" />
+        <path d="M100 50V100H50A50 50 0 0 1 100 50Z" fill="#fff" />
+      </svg>
+    </div>
+    <noscript>このアプリにはJavaScriptとWebAssemblyが必要です。</noscript>
+  </body>
+</html>
