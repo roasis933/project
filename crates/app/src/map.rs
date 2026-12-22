@@ -1,4 +1,5 @@
 //! 知識の地図。見つけた概念の周りだけ土地に色がつき、思い出せた実績のぶん紋が塗られる。
+use crate::card::em_width;
 use crate::game::{Ctx, now};
 use crate::js;
 use em_core::emblem;
@@ -25,13 +26,23 @@ struct MapState {
     born: Vec<usize>,
     opened: f64,
     queued: bool,
+    /// 分野をまたぐ線を見せる概念。全部引くと絡まって読めない。
+    focus: Vec<usize>,
     tiles: Vec<[Path2d; 4]>,
     bounds: (f64, f64),
+    size: (f64, f64),
 }
 
 fn ease_out_back(t: f64) -> f64 {
     let u = t - 1.;
     1. + 2.2 * u * u * u + 1.2 * u * u
+}
+
+/// 白を混ぜた色。出会っただけの土地に使う。
+fn pale(hex: &str) -> String {
+    let v = u32::from_str_radix(&hex[1..], 16).unwrap_or(0);
+    let ch = |s: u32| 255 - (255 - (v >> s & 255)) * 42 / 100;
+    format!("rgb({} {} {})", ch(16), ch(8), ch(0))
 }
 
 fn context(el: &HtmlCanvasElement) -> Option<CanvasRenderingContext2d> {
@@ -77,8 +88,16 @@ fn draw(ctx: Ctx, el: &HtmlCanvasElement, s: &MapState) -> Option<()> {
         let all = 0..c.concepts.len();
         g2.set_fill_style_str("#ECEDF0");
         all.clone().for_each(|i| disc(i, LAND));
+        // 出会っただけなら淡く、日を空けて思い出せると本来の色になる
+        let tint = |i: usize| {
+            let full = &c.domains[c.domain_of[i]].color;
+            match p.states[i] {
+                Some(s) if s.stage() > 0 => full.clone(),
+                _ => pale(full),
+            }
+        };
         for i in all.clone().filter(|&i| p.seen(i)) {
-            g2.set_fill_style_str(&c.domains[c.domain_of[i]].color);
+            g2.set_fill_style_str(&tint(i));
             disc(i, LAND * grow(i));
         }
         g2.set_stroke_style_str(INK);
@@ -88,7 +107,10 @@ fn draw(ctx: Ctx, el: &HtmlCanvasElement, s: &MapState) -> Option<()> {
                 let ((ax, ay), (bx, by)) = (at(i), at(l.to));
                 let t = grow(i).min(grow(l.to)).clamp(0., 1.);
                 let far = c.domain_of[i] != c.domain_of[l.to];
-                g2.set_global_alpha(if far { 0.13 } else { 0.8 });
+                if far && !s.focus.contains(&i) && !s.focus.contains(&l.to) {
+                    continue;
+                }
+                g2.set_global_alpha(if far { 0.45 } else { 0.8 });
                 g2.begin_path();
                 g2.move_to(ax, ay);
                 g2.line_to(ax + (bx - ax) * t, ay + (by - ay) * t);
@@ -106,7 +128,7 @@ fn draw(ctx: Ctx, el: &HtmlCanvasElement, s: &MapState) -> Option<()> {
             };
             // 線を紋の下で切る
             set(k, x, y);
-            g2.set_fill_style_str(&c.domains[c.domain_of[i]].color);
+            g2.set_fill_style_str(&tint(i));
             disc(i, SIZE * 0.76 * grow(i));
             let z = SIZE / 100. * grow(i);
             set(k * z, x + k * cx, y + k * cy);
@@ -138,11 +160,28 @@ fn draw(ctx: Ctx, el: &HtmlCanvasElement, s: &MapState) -> Option<()> {
             }
         };
         let font = "\"Hiragino Sans\",\"Noto Sans JP\",\"Yu Gothic UI\",sans-serif";
-        if k > 0.85 {
-            g2.set_font(&format!("600 11px {font}"));
-            for i in all.clone().filter(|&i| p.seen(i)) {
+        if k > 0.48 {
+            // 見ている概念と新しい発見から順に、重ならないものだけ名前を出す
+            let mut order: Vec<usize> = all.clone().filter(|&i| p.seen(i)).collect();
+            let rank = |i: usize| p.states[i].map_or(0, |s| -s.last_day);
+            order.sort_by_key(|&i| (!s.focus.contains(&i), rank(i)));
+            let mut boxes: Vec<(f64, f64, f64)> = vec![];
+            g2.set_font(&format!("700 11px {font}"));
+            for i in order {
                 let (cx, cy) = at(i);
-                label(&c.concepts[i].term, cx, cy + 36. + 6. / k, INK);
+                let half = em_width(&c.concepts[i].term) as f64 * 5.5 + 3.;
+                let (px, py) = (k * cx, k * (cy + 30.) + 10.);
+                let free =
+                    |b: &(f64, f64, f64)| (b.0 - px).abs() > b.2 + half || (b.1 - py).abs() > 14.;
+                // ほかの紋にも重ねない
+                let clear = all.clone().filter(|&j| j != i && p.seen(j)).all(|j| {
+                    let (ox, oy) = at(j);
+                    (k * ox - px).abs() > half + k * 14. || (k * oy - py + 4.).abs() > k * 17. + 5.
+                });
+                if boxes.iter().all(free) && (clear || s.focus.contains(&i)) {
+                    boxes.push((px, py, half));
+                    label(&c.concepts[i].term, cx, py / k, INK);
+                }
             }
         }
         // 分野名は島の上端に置く。まだ何も見つけていない島は薄く。
@@ -193,6 +232,12 @@ pub fn MapView() -> impl IntoView {
         (tiles.collect(), (max(|c| c.x), max(|c| c.y)))
     });
     let born = ctx.unseen_on_map.get_value();
+    let latest = ctx.with(|g| g.events.last().and_then(|e| g.content.find(&e.c)));
+    let focus = if born.is_empty() {
+        latest.into_iter().collect()
+    } else {
+        born.clone()
+    };
     ctx.unseen_on_map.set_value(vec![]);
     let state = StoredValue::new_local(MapState {
         cam: Cam {
@@ -205,8 +250,10 @@ pub fn MapView() -> impl IntoView {
         born,
         opened: now(),
         queued: false,
+        focus,
         tiles,
         bounds,
+        size: (0., 0.),
     });
 
     fn paint(ctx: Ctx, canvas: NodeRef<Canvas>, state: StoredValue<MapState, LocalStorage>) {
@@ -239,12 +286,7 @@ pub fn MapView() -> impl IntoView {
                 // 最近の発見、なければ見つけた概念の中心から始める
                 let (w, h) = (el.client_width() as f64, el.client_height() as f64);
                 let focus = ctx.with(|g| {
-                    let seen = (0..g.content.concepts.len()).filter(|&i| g.progress.seen(i));
-                    let pts = if s.born.is_empty() {
-                        seen.collect()
-                    } else {
-                        s.born.clone()
-                    };
+                    let pts = &s.focus;
                     let n = pts.len() as f64;
                     let sum = pts.iter().fold((0., 0.), |a, &i| {
                         let c = &g.content.concepts[i];
@@ -265,7 +307,20 @@ pub fn MapView() -> impl IntoView {
                         (s.bounds.0 / 2., s.bounds.1 / 3.)
                     }
                 });
-                let k = (w / (s.bounds.0 + 140.)).clamp(0.6, 0.9);
+                // 新しい発見がなるべく全部入る倍率にする
+                let spread = ctx.with(|g| {
+                    s.focus.iter().fold((0f64, 0f64), |m, &i| {
+                        let c = &g.content.concepts[i];
+                        (
+                            m.0.max((c.x as f64 - focus.0).abs()),
+                            m.1.max((c.y as f64 - focus.1).abs()),
+                        )
+                    })
+                });
+                let k = ((w / 2. - 40.) / (spread.0 + 60.))
+                    .min((h / 2. - 130.) / (spread.1 + 60.))
+                    .clamp(0.5, 0.95);
+                s.size = (w, h);
                 s.cam = Cam {
                     x: w / 2. - focus.0 * k,
                     y: h / 2. - focus.1 * k,
@@ -275,7 +330,18 @@ pub fn MapView() -> impl IntoView {
         });
         redraw();
     });
-    let resize = window_event_listener(leptos::ev::resize, move |_| redraw());
+    // 回転しても、見ていた場所を中央に保つ
+    let resize = window_event_listener(leptos::ev::resize, move |_| {
+        if let Some(el) = canvas.get_untracked() {
+            let (w, h) = (el.client_width() as f64, el.client_height() as f64);
+            state.update_value(|s| {
+                s.cam.x += (w - s.size.0) / 2.;
+                s.cam.y += (h - s.size.1) / 2.;
+                s.size = (w, h);
+            });
+        }
+        redraw();
+    });
     on_cleanup(move || resize.remove());
 
     let zoom = move |x: f64, y: f64, f: f64| {
@@ -332,12 +398,11 @@ pub fn MapView() -> impl IntoView {
         }
     };
     let up = move |e: PointerEvent| {
-        let tap = state
-            .try_update_value(|s| {
-                s.touches.retain(|t| t.0 != e.pointer_id());
-                (s.travelled < 8.).then_some(s.cam)
-            })
-            .flatten();
+        state.update_value(|s| s.touches.retain(|t| t.0 != e.pointer_id()));
+    };
+    // 指を離した時点で開くと、続けて来る click が詳細の背景に当たって閉じてしまう
+    let click = move |e: leptos::ev::MouseEvent| {
+        let tap = state.with_value(|s| (s.travelled < 8.).then_some(s.cam));
         if let Some(cam) = tap {
             let wx = (e.offset_x() as f64 - cam.x) / cam.k;
             let wy = (e.offset_y() as f64 - cam.y) / cam.k;
@@ -352,6 +417,8 @@ pub fn MapView() -> impl IntoView {
             });
             if let Some((i, _)) = hit {
                 ctx.sfx("press", 0);
+                state.update_value(|s| s.focus = vec![i]);
+                redraw();
                 ctx.peek.set(Some(i));
             }
         }
@@ -383,11 +450,14 @@ pub fn MapView() -> impl IntoView {
     view! {
         <section class="map" aria-label="知識の地図">
             <canvas
+                role="img"
+                aria-label="見つけた用語の配置とつながり。用語の一覧は「記録と設定」の分野ごとの用語にあります"
                 node_ref=canvas
                 on:pointerdown=down
                 on:pointermove=moved
                 on:pointerup=up
                 on:pointercancel=cancel
+                on:click=click
                 on:wheel=wheel
             ></canvas>
             <div class="score">{score}</div>

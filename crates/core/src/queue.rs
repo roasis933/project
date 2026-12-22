@@ -1,21 +1,27 @@
 //! 次の1枚を選ぶ。数値は仮置きで、実際の履歴を見て調整する前提。
 use crate::content::Content;
-use crate::progress::{Grade, Progress};
+use crate::progress::{Progress, RETRIES};
 
 pub struct Tuning {
-    /// 答えられなかった概念を同じ日に再出題するまでに挟む枚数
-    pub relearn_gap: usize,
+    /// 答えられなかった概念を同じ日に再出題するまでに挟む枚数。1回目、2回目。
+    pub relearn_gaps: [usize; RETRIES as usize],
+    /// 再出題のあと、次の再出題までに必ず挟む枚数。知らない語ばかりでも先へ進めるようにする。
+    pub relearn_spacing: usize,
     /// 復習待ちがこの枚数のとき、復習と新規が半々になる
     pub balance: f32,
     /// 復習がこの回数続いたら新規を挟む
     pub max_reviews_in_row: usize,
+    /// 復習がどれだけ溜まっても、残りは新規に回す
+    pub max_review_share: f32,
 }
 impl Default for Tuning {
     fn default() -> Self {
         Self {
-            relearn_gap: 6,
+            relearn_gaps: [5, 14],
+            relearn_spacing: 2,
             balance: 4.,
-            max_reviews_in_row: 4,
+            max_reviews_in_row: 3,
+            max_review_share: 0.65,
         }
     }
 }
@@ -32,6 +38,9 @@ pub enum Why {
     /// 期日前の先取り
     Ahead,
 }
+
+/// 始めたばかりのとき、身近な語を優先する枚数
+const EASY_CARDS: usize = 5;
 
 struct Rng(u64);
 impl Rng {
@@ -91,7 +100,7 @@ impl Session {
         {
             return Some((i, Why::Wished));
         }
-        let gap = self.tuning.relearn_gap;
+        let gap = self.tuning.relearn_gaps[0];
         let live: Vec<usize> = (0..c.concepts.len())
             .filter(|&i| !c.concepts[i].retired && Some(i) != last)
             .collect();
@@ -101,24 +110,35 @@ impl Session {
             .copied()
             .filter(|&i| p.is_due(i, today))
             .collect();
-        let mut due: Vec<usize> = waiting
+        // きょう答えられなかった概念は、復習とは別の列で待つ
+        let missed = |i: usize| p.states[i].map_or(0, |s| s.missed_on(today)) as usize;
+        let (mut retry, mut due): (Vec<usize>, Vec<usize>) =
+            waiting.iter().partition(|&&i| missed(i) > 0);
+        due.retain(|&i| !self.recent(i, gap));
+        // 長く待っているものから
+        let order = |i: usize| self.shown.iter().rposition(|s| s.0 == i);
+        retry.sort_by_key(|&i| order(i));
+        let gaps = self.tuning.relearn_gaps;
+        let ready = retry
             .iter()
             .copied()
-            .filter(|&i| !self.recent(i, gap))
-            .collect();
-
-        let relearn = |i: usize| {
-            p.states[i]
-                .is_some_and(|s| s.mem.is_some() && s.last == Grade::Unknown && s.last_day == today)
-        };
-        if let Some(&i) = due.iter().find(|&&i| relearn(i)) {
-            return Some((i, Why::Relearn));
-        }
+            .find(|&i| !self.recent(i, gaps[(missed(i) - 1).min(gaps.len() - 1)]));
         let fresh: Vec<usize> = live
             .iter()
             .copied()
             .filter(|&i| !p.seen(i) && !self.recent(i, gap))
             .collect();
+        let just_retried = self
+            .shown
+            .iter()
+            .rev()
+            .take(self.tuning.relearn_spacing)
+            .any(|s| s.1 == Why::Relearn);
+        if let Some(i) = ready
+            && (!just_retried || (fresh.is_empty() && due.is_empty()))
+        {
+            return Some((i, Why::Relearn));
+        }
 
         let streak = self
             .shown
@@ -130,24 +150,34 @@ impl Session {
         let review = !due.is_empty()
             && (fresh.is_empty()
                 || (streak < self.tuning.max_reviews_in_row
-                    && self.rng.unit() < n / (n + self.tuning.balance)));
+                    && self.rng.unit()
+                        < (n / (n + self.tuning.balance)).min(self.tuning.max_review_share)));
         if review {
-            // 忘れかけているものから。ただし直前と同じ分野は後回しにして混ぜる。
+            // 忘れかけているものから。直前の数枚の仲間や関連は、答えの手がかりになるので離す。
             due.sort_by(|&a, &b| recall(a).total_cmp(&recall(b)));
-            let i = due
-                .iter()
-                .take(5)
-                .find(|&&i| last.is_none_or(|l| c.domain_of[i] != c.domain_of[l]))
-                .copied()
-                .unwrap_or(due[0]);
+            let near = |i: usize| {
+                self.shown.iter().rev().take(4).any(|&(l, _)| {
+                    c.cluster_of[i] == c.cluster_of[l] || c.links[l].iter().any(|k| k.to == i)
+                })
+            };
+            let pool: Vec<usize> = due.iter().copied().filter(|&i| !near(i)).take(6).collect();
+            let i = if pool.is_empty() {
+                due[0]
+            } else {
+                // 毎日同じ順で並ばないように
+                pool[(self.rng.unit() * pool.len() as f32) as usize % pool.len()]
+            };
             return Some((i, Why::Due));
         }
         if !fresh.is_empty() {
             return Some(self.pick_fresh(c, p, &fresh, last));
         }
         // 間隔を空けたかったが、ほかに出すものがない
-        if let Some(&i) = waiting.first() {
+        if let Some(&i) = retry.first() {
             return Some((i, Why::Relearn));
+        }
+        if let Some(&i) = waiting.first() {
+            return Some((i, Why::Due));
         }
         if !ahead {
             return None;
@@ -187,6 +217,10 @@ impl Session {
                 let mut w = 1.5 - cover[d].0 / cover[d].1;
                 if linked(i) {
                     w *= 12.;
+                }
+                // 最初の数枚は、聞いたことのある語で遊び方をつかんでもらう
+                if c.concepts[i].easy && p.seen_count() < EASY_CARDS {
+                    w *= 400.;
                 }
                 let left = c.members[c.cluster_of[i]].iter().filter(|&&j| !p.seen(j));
                 if left.count() == 1 {

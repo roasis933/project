@@ -15,7 +15,7 @@ pub const GRADES: [(Grade, &str, &str); 3] = [
 ];
 
 /// 横にこれだけ動かしたら評価とみなす（px）
-const SWIPE: f64 = 84.;
+pub const SWIPE: f64 = 84.;
 
 #[component]
 pub fn Emblem(#[prop(into)] id: String, stage: usize) -> impl IntoView {
@@ -29,64 +29,75 @@ pub fn Emblem(#[prop(into)] id: String, stage: usize) -> impl IntoView {
     view! { <svg class="emblem" viewBox="-3 -3 106 106" aria-hidden="true">{tiles}</svg> }
 }
 
-/// 半角を0.58文字として数えた幅。長い用語でも1行に収まる大きさを決めるのに使う。
+/// 半角を0.68文字として数えた幅。長い用語でも1行に収まる大きさを決めるのに使う。
 pub fn em_width(s: &str) -> f32 {
-    s.chars().map(|c| if c.is_ascii() { 0.6 } else { 1. }).sum()
+    s.chars()
+        .map(|c| if c.is_ascii() { 0.68 } else { 1. })
+        .sum()
 }
 
 /// 関連する概念。未発見なら名前を伏せ、押すと次の問題として出てくる。
 #[component]
 pub fn Related(idx: usize, #[prop(optional)] card: Option<Card>) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
-    let links: Vec<Link> = ctx.with(|g| g.content.links[idx].clone());
-    links
-        .into_iter()
-        .enumerate()
-        .map(|(n, l)| {
-            let (term, color) = ctx.with(|g| {
-                (
-                    g.content.concepts[l.to].term.clone(),
-                    g.content.domains[g.content.domain_of[l.to]].color.clone(),
-                )
-            });
-            // 次のカードは評価より前に下へ置かれるので、発見済みかどうかは追従させる
-            let seen = Memo::new(move |_| ctx.watch(|g| g.progress.seen(l.to)));
-            let next = move || card.is_some_and(|c| c.wished.get() == Some(l.to));
-            let click = move |_| {
-                if seen.get_untracked() {
-                    ctx.peek.set(Some(l.to));
-                } else {
-                    ctx.wish(l.to);
-                    if card.is_none() {
-                        ctx.peek.set(None);
-                        ctx.view.set(crate::game::View::Feed);
-                    }
-                }
-            };
-            view! {
-                <button
-                    class="chip"
-                    class:seen=seen
-                    class:next=next
-                    style=format!("--c:{color};--i:{n}")
-                    on:click=click
-                >
-                    <small>{l.kind.label(l.outgoing)}</small>
-                    <b>
-                        {move || {
-                            if seen.get() {
-                                term.clone()
-                            } else if next() {
-                                "次に出題します".into()
-                            } else {
-                                "？？？".into()
-                            }
-                        }}
-                    </b>
-                </button>
-            }
+    // きょうこれから復習に出る用語は、答えを先に見せないよう、見つけていても伏せる
+    let known = move |g: &crate::game::Game, i: usize| {
+        g.progress.seen(i) && !g.progress.is_due(i, ctx.today())
+    };
+    // 見せられるものはすべて、伏せるものは1つだけ出す。「？？？」が並んでも選びようがない。
+    let links = Memo::new(move |_| {
+        ctx.watch(|g| {
+            let (mut seen, hidden): (Vec<Link>, Vec<Link>) =
+                g.content.links[idx].iter().partition(|l| known(g, l.to));
+            seen.extend(hidden.iter().find(|l| !g.content.concepts[l.to].retired));
+            seen
         })
-        .collect_view()
+    });
+    let chip = move |(n, l): (usize, Link)| {
+        let (term, color) = ctx.with(|g| {
+            (
+                g.content.concepts[l.to].term.clone(),
+                g.content.domains[g.content.domain_of[l.to]].color.clone(),
+            )
+        });
+        // 次のカードは評価より前に下へ置かれるので、発見済みかどうかは追従させる
+        let seen = Memo::new(move |_| ctx.watch(|g| known(g, l.to)));
+        let next = move || card.is_some_and(|c| c.wished.get() == Some(l.to));
+        let click = move |_| {
+            if seen.get_untracked() {
+                ctx.peek.set(Some(l.to));
+            } else {
+                ctx.wish(l.to);
+                if card.is_none() {
+                    ctx.peek.set(None);
+                    ctx.view.set(crate::game::View::Feed);
+                }
+            }
+        };
+        view! {
+            <button
+                class="chip"
+                class:seen=seen
+                class:next=next
+                style=format!("--c:{color};--i:{n}")
+                on:click=click
+            >
+                <small>{l.kind.label(l.outgoing)}</small>
+                <b>
+                    {move || {
+                        if seen.get() {
+                            term.clone()
+                        } else if next() {
+                            "次に出題します".into()
+                        } else {
+                            "？？？ を次に解く".into()
+                        }
+                    }}
+                </b>
+            </button>
+        }
+    };
+    move || links.get().into_iter().enumerate().map(chip).collect_view()
 }
 
 /// 本物のスイッチを押させると、対応するiPhoneでは振動する。Leptos が知らない属性なので直接付ける。
@@ -107,13 +118,13 @@ pub fn CardView(card: Card) -> impl IntoView {
     });
     // 体系のうち何枚見つけたか。この1枚を含めて数える。
     let members = ctx.with(|g| g.content.members[g.content.cluster_of[card.idx]].clone());
-    let dots = members
-        .into_iter()
-        .map(|m| {
-            let seen = move || ctx.watch(|g| g.progress.seen(m));
-            view! { <i class:me=m == card.idx class:on=seen></i> }
+    let total = members.len();
+    let found = move || {
+        ctx.watch(|g| {
+            let seen = |&&m: &&usize| m == card.idx || g.progress.seen(m);
+            members.iter().filter(seen).count()
         })
-        .collect_view();
+    };
 
     let start = StoredValue::new(None::<(f64, f64, f64)>);
     let drag = RwSignal::new(0f64);
@@ -121,12 +132,25 @@ pub fn CardView(card: Card) -> impl IntoView {
     let pressed = RwSignal::new(false);
     let origin = RwSignal::new((50f64, 70f64));
     let more = RwSignal::new(false);
+    // 開いた説明が見える所まで、本文だけを送る（scrollIntoView はカードごと動かしてしまう）
+    let scrolled = RwSignal::new(false);
     let details = NodeRef::<leptos::html::Dl>::new();
+    let body = NodeRef::<leptos::html::Div>::new();
     Effect::new(move |_| {
-        if let Some(el) = details.get() {
-            el.scroll_into_view();
+        if let (Some(el), Some(body)) = (details.get(), body.get_untracked()) {
+            let bottom = el.offset_top() + el.offset_height() + 20 - body.client_height();
+            let opt = web_sys::ScrollToOptions::new();
+            opt.set_top(bottom.min(el.offset_top() - 110).max(0) as f64);
+            opt.set_behavior(web_sys::ScrollBehavior::Smooth);
+            body.scroll_to_with_scroll_to_options(&opt);
         }
     });
+    let under = move || {
+        let top = ctx
+            .cards
+            .with(|c| c.iter().find(|c| c.leaving.get().is_none()).map(|c| c.seq));
+        top != Some(card.seq)
+    };
 
     let down = move |e: PointerEvent| {
         if card.leaving.get_untracked().is_some() {
@@ -164,6 +188,7 @@ pub fn CardView(card: Card) -> impl IntoView {
             }
         }
         drag.set(dx);
+        ctx.drag.set(dx);
     };
     let up = move |e: PointerEvent| {
         pressed.set(false);
@@ -181,6 +206,7 @@ pub fn CardView(card: Card) -> impl IntoView {
         }
         if dragging.get_untracked() {
             dragging.set(false);
+            ctx.drag.set(0.);
             let fast = dx.abs() > 36. && dx.abs() / (e.time_stamp() - t0).max(1.) > 0.55;
             if dx.abs() > SWIPE || fast {
                 let g = if dx > 0. {
@@ -189,7 +215,8 @@ pub fn CardView(card: Card) -> impl IntoView {
                     Grade::Unknown
                 };
                 ctx.rate(card, g);
-            } else {
+            }
+            if card.leaving.get_untracked().is_none() {
                 drag.set(0.);
             }
         }
@@ -199,6 +226,7 @@ pub fn CardView(card: Card) -> impl IntoView {
         start.set_value(None);
         dragging.set(false);
         drag.set(0.);
+        ctx.drag.set(0.);
     };
 
     let style = {
@@ -212,9 +240,17 @@ pub fn CardView(card: Card) -> impl IntoView {
             )
         }
     };
-    let armed = move |right: bool| {
-        let d = drag.get();
-        dragging.get() && if right { d > SWIPE } else { d < -SWIPE }
+    let hint = if card.nth == 0 {
+        "専門用語を思い出す練習です。頭の中で答えて、タップ"
+    } else {
+        "思い浮かべて、タップ"
+    };
+    // 使い方は、必要になる場面で一つずつ伝える
+    let tip = match card.nth {
+        0 => Some("答えを見る前に、頭の中で出ていましたか？"),
+        1 => Some("×と△の用語は、また出します。正直なほど近道です"),
+        2 => Some("右に払うと○、左に払うと×でも答えられます"),
+        _ => None,
     };
     let status = match card.why {
         Why::Relearn => "もう一度".to_string(),
@@ -222,6 +258,7 @@ pub fn CardView(card: Card) -> impl IntoView {
         _ => String::new(),
     };
     let q_len = c.q.chars().filter(|c| *c != '\u{200b}').count();
+    let is_long = q_len >= 64;
     let q_class = match q_len {
         ..48 => "q",
         48..64 => "q mid",
@@ -231,108 +268,110 @@ pub fn CardView(card: Card) -> impl IntoView {
     let hidden = move || (!card.revealed.get()).to_string();
 
     view! {
-        <article
-            class="card"
-            class:revealed=card.revealed
-            class:pressed=pressed
-            class:dragging=dragging
-            class:out-l=move || card.leaving.get() == Some(Grade::Unknown)
-            class:out-u=move || card.leaving.get() == Some(Grade::Close)
-            class:out-r=move || card.leaving.get() == Some(Grade::Recalled)
-            style=style
-            on:pointerdown=down
-            on:pointermove=moved
-            on:pointerup=up
-            on:pointercancel=cancel
-        >
-            <svg class="shape" viewBox="0 0 50 50" aria-hidden="true">
-                <path d=emblem::tile_path(domain.shape, 0, 0., 0.) />
-            </svg>
-            <header>
-                <span>{domain.name.clone()}</span>
-                <em>{status}</em>
-            </header>
-            <h1 class=q_class>{c.q.clone()}</h1>
-            <Show when=move || !card.revealed.get()>
-                <p class="hint">"思い浮かべて、タップ"</p>
-                <input
-                    class="hit"
-                    type="checkbox"
-                    use:haptic
-                    role="button"
-                    aria-label="答えを見る"
-                    tabindex="-1"
-                    on:change=move |_| ctx.reveal(card)
-                />
-            </Show>
+            <article
+                class="card"
+                class:tipped=tip.is_some()
+                inert=under
+                class:revealed=card.revealed
+                class:pressed=pressed
+                class:dragging=dragging
+                class:out-l=move || card.leaving.get() == Some(Grade::Unknown)
+                class:out-u=move || card.leaving.get() == Some(Grade::Close)
+                class:out-r=move || card.leaving.get() == Some(Grade::Recalled)
+                style=style
+                on:pointerdown=down
+                on:pointermove=moved
+                on:pointerup=up
+                on:pointercancel=cancel
+            >
+                <svg class="shape" viewBox="0 0 50 50" aria-hidden="true">
+                    <path d=emblem::tile_path(domain.shape, 0, 0., 0.) />
+                </svg>
+                <header>
+                    <span>{domain.name.clone()}</span>
+                    <em>{status}</em>
+                </header>
+                <h1 class=q_class>{c.q.clone()}</h1>
+                <Show when=move || !card.revealed.get()>
+                    <p class="hint">{hint}<kbd>"Space"</kbd></p>
+                    <input
+                        class="hit"
+                        type="checkbox"
+                        use:haptic
+                        role="button"
+                        aria-label="答えを見る"
+                        on:change=move |_| ctx.reveal(card)
+                    />
+                </Show>
 
-            <section class="sheet" aria-hidden=hidden>
-                <div class="mark">
-                    <Emblem id=c.id.clone() stage=card.stage />
-                </div>
-                <div class="body">
-                    <h2 style=format!("--n:{}", em_width(&c.term))>{c.term.clone()}</h2>
-                    <p class="en">
-                        {c.en.clone().filter(|e| *e != c.term)}
-                    </p>
-                    <p class="a">{c.a.clone()}</p>
-                    <div class="where">
-                        <span>{cluster}</span>
-                        <i class="dots">
-                            {dots}
-                        </i>
+                <section class="sheet" aria-hidden=hidden>
+                    <p class="asked" class:long=is_long>{c.q.clone()}</p>
+                    <div class="mark">
+                        <Emblem id=c.id.clone() stage=card.stage />
                     </div>
-                    <div class="chips">
-                        <Related idx=card.idx card=card />
+                    <div
+     class="body"
+     class:scrolled=scrolled
+     node_ref=body
+     on:scroll=move |_| {
+     if let Some(b) = body.get_untracked() { scrolled.set(b.scroll_top() > 4) }
+     }
+    >
+                        <h2 tabindex="-1" style=format!("--n:{}", em_width(&c.term))><span>{c.term.clone()}</span></h2>
+                        <p class="en">
+                            {c.en.clone().filter(|e| *e != c.term)}
+                        </p>
+                        <p class="a">{c.a.clone()}</p>
+                        <div class="where">
+                            <span>{cluster}</span>
+                            <small>{found} "/" {total}</small>
+                        </div>
+                        <div class="chips">
+                            <Related idx=card.idx card=card />
+                        </div>
+                        <button
+                            class="more"
+                            aria-expanded=move || more.get().to_string()
+                            on:click=move |_| more.update(|m| *m = !*m)
+                        >
+                            "使いどころと限界"
+                        </button>
+                        <Show when=move || more.get()>
+                            <dl node_ref=details>
+                                <dt>"使いどころ"</dt>
+                                <dd>{c.usage.clone()}</dd>
+                                <dt>"限界"</dt>
+                                <dd>{c.limit.clone()}</dd>
+                                {alt.clone().map(|a| view! { <dd class="alt">{a}</dd> })}
+                            </dl>
+                        </Show>
                     </div>
-                    <button
-                        class="more"
-                        aria-expanded=move || more.get().to_string()
-                        on:click=move |_| more.update(|m| *m = !*m)
-                    >
-                        "使いどころと限界"
-                    </button>
-                    <Show when=move || more.get()>
-                        <dl node_ref=details>
-                            <dt>"使いどころ"</dt>
-                            <dd>{c.usage.clone()}</dd>
-                            <dt>"限界"</dt>
-                            <dd>{c.limit.clone()}</dd>
-                            {alt.clone().map(|a| view! { <dd class="alt">{a}</dd> })}
-                        </dl>
-                    </Show>
-                </div>
-                <div class="rates" role="group" aria-label="解説を見る前に思い出せたか">
-                    {GRADES
-                        .into_iter()
-                        .map(|(g, mark, label)| {
-                            let armed = move || match g {
-                                Grade::Unknown => armed(false),
-                                Grade::Recalled => armed(true),
-                                Grade::Close => false,
-                            };
-                            view! {
-                                <label
-                                    class="rate"
-                                    class:armed=armed
-                                    on:pointerdown=|e| e.stop_propagation()
-                                >
-                                    <b>{mark}</b>
-                                    <span>{label}</span>
-                                    <input
-                                        type="checkbox"
-                                        use:haptic
-                                        role="button"
-                                        aria-label=label
-                                        tabindex="-1"
-                                        on:change=move |_| ctx.rate(card, g)
-                                    />
-                                </label>
-                            }
-                        })
-                        .collect_view()}
-                </div>
-            </section>
-        </article>
-    }
+                    <div class="rates" role="group" aria-label="解説を見る前に思い出せたか">
+                        {tip.map(|t| view! { <p class="tip">{t}</p> })}
+                        {GRADES
+                            .into_iter()
+                            .map(|(g, mark, label)| {
+                                view! {
+                                    <label
+                                        class="rate"
+                                        on:pointerdown=|e| e.stop_propagation()
+                                    >
+                                        <b>{mark}</b>
+                                        <span>{label}</span>
+                                        <kbd>{g as u8 + 1}</kbd>
+                                        <input
+                                            type="checkbox"
+                                            use:haptic
+                                            role="button"
+                                            aria-label=label
+                                            on:change=move |_| ctx.rate(card, g)
+                                        />
+                                    </label>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                </section>
+            </article>
+        }
 }

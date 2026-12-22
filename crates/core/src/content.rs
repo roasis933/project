@@ -99,6 +99,9 @@ pub struct Concept {
     /// 出題をやめた概念。発見済みなら地図には残る。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retired: bool,
+    /// 聞いたことがありそうな語。始めたばかりの数枚に使う。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub easy: bool,
     /// 地図上の座標。ビルド時に計算する。
     #[serde(default)]
     pub x: f32,

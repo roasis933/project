@@ -31,6 +31,8 @@ pub struct Card {
     pub stage: usize,
     pub gap: i32,
     pub fresh: bool,
+    /// これまでの回答数。始めの数枚だけ使い方を添える。
+    pub nth: usize,
     pub revealed: RwSignal<bool>,
     pub leaving: RwSignal<Option<Grade>>,
     pub wished: RwSignal<Option<usize>>,
@@ -45,6 +47,20 @@ pub struct Flight {
     pub stage_up: bool,
 }
 
+/// 体系の節目。出会い終えたときと、7日以上空けて全部思い出せたとき。
+#[derive(Clone, Copy, PartialEq)]
+pub struct Finale {
+    pub cluster: usize,
+    pub mastered: bool,
+}
+
+/// 次に触る場所
+const NEXT: &str = ".card:not([inert]) .hit";
+/// 答えが見えてから評価を受け付けるまで。連打で、読まずに評価が付くのを防ぐ。
+const READ_MS: f64 = 380.;
+/// 節目の画面が出てから閉じられるまで
+const FINALE_MS: f64 = 600.;
+
 #[derive(Clone, Copy)]
 pub struct Ctx {
     pub game: StoredValue<Game>,
@@ -56,7 +72,9 @@ pub struct Ctx {
     pub panel: RwSignal<bool>,
     pub banner: RwSignal<Option<(u32, String)>>,
     pub flight: RwSignal<Option<Flight>>,
-    pub finale: RwSignal<Option<usize>>,
+    pub finale: RwSignal<Option<Finale>>,
+    /// 答えの面を横に引いている距離（px）
+    pub drag: RwSignal<f64>,
     /// 今日の分が終わった
     pub rest: RwSignal<bool>,
     pub sound: RwSignal<bool>,
@@ -69,6 +87,8 @@ pub struct Ctx {
     seq: StoredValue<u32>,
     asked_at: StoredValue<f64>,
     think_ms: StoredValue<u32>,
+    revealed_at: StoredValue<f64>,
+    finale_at: StoredValue<f64>,
 }
 
 pub fn now() -> f64 {
@@ -96,6 +116,7 @@ impl Ctx {
             banner: RwSignal::new(None),
             flight: RwSignal::new(None),
             finale: RwSignal::new(None),
+            drag: RwSignal::new(0.),
             rest: RwSignal::new(false),
             sound: RwSignal::new(js::get("sound").as_deref() != Some("off")),
             error: RwSignal::new(None),
@@ -105,9 +126,53 @@ impl Ctx {
             seq: StoredValue::new(0),
             asked_at: StoredValue::new(now()),
             think_ms: StoredValue::new(0),
+            revealed_at: StoredValue::new(0.),
+            finale_at: StoredValue::new(0.),
         };
-        ctx.deal();
+        ctx.resume();
         ctx
+    }
+
+    /// 前回、解きかけだった問題から始める。iPhoneは裏に回ったページを捨てることがある。
+    fn resume(&self) {
+        let today = self.today();
+        let saved = js::get("now").unwrap_or_default();
+        let mut parts = saved.split('|');
+        let mut find = || {
+            let id = parts.next()?;
+            self.with(|g| {
+                let i = g.content.find(id)?;
+                let open = !g.progress.seen(i) || g.progress.is_due(i, today);
+                (open && !g.content.concepts[i].retired).then_some(i)
+            })
+        };
+        let (now_at, next) = (find(), find());
+        let revealed = parts.next() == Some("open");
+        self.game.update_value(|g| g.session.wish = now_at);
+        self.deal();
+        if let (Some(_), true, Some(card)) = (now_at, revealed, self.current()) {
+            card.revealed.set(true);
+            self.game.update_value(|g| g.session.wish = next);
+            if next.is_some() {
+                card.wished.set(next);
+            }
+            self.deal();
+        }
+    }
+
+    /// 解いている問題と、選んだ次の問題を控える
+    fn remember(&self) {
+        let Some(card) = self.current() else {
+            return js::set("now", "");
+        };
+        let id = |i: usize| self.with(|g| g.content.concepts[i].id.clone());
+        let wished = card.wished.get_untracked().map(id).unwrap_or_default();
+        let open = if card.revealed.get_untracked() {
+            "open"
+        } else {
+            ""
+        };
+        js::set("now", &format!("{}|{wished}|{open}", id(card.idx)));
     }
 
     pub fn with<T>(&self, f: impl FnOnce(&Game) -> T) -> T {
@@ -148,6 +213,12 @@ impl Ctx {
             stage: state.map_or(0, |s| s.stage()),
             gap: state.map_or(0, |s| today - s.last_day),
             fresh: state.is_none(),
+            nth: self.with(|g| g.events.len())
+                + self.cards.with_untracked(|c| {
+                    c.iter()
+                        .filter(|c| c.leaving.get_untracked().is_none())
+                        .count()
+                }),
             revealed: RwSignal::new(false),
             leaving: RwSignal::new(None),
             wished: RwSignal::new(None),
@@ -165,6 +236,8 @@ impl Ctx {
             let card = self.make(idx, why);
             self.cards.update(|c| c.push(card));
         }
+        self.rest.set(self.waiting() == 0);
+        self.remember();
     }
 
     pub fn reveal(&self, card: Card) {
@@ -173,6 +246,7 @@ impl Ctx {
         }
         let ms = (now() - self.asked_at.get_value()).clamp(0., 600_000.);
         self.think_ms.set_value(ms as u32);
+        self.revealed_at.set_value(now());
         card.revealed.set(true);
         self.banner.set(None);
         self.sfx("open", 0);
@@ -195,6 +269,8 @@ impl Ctx {
         if self.waiting() == 1 {
             self.deal();
         }
+        self.remember();
+        js::focus(".card.revealed:not([inert]) h2");
     }
 
     fn waiting(&self) -> usize {
@@ -210,6 +286,9 @@ impl Ctx {
             return;
         }
         let t = now();
+        if t - self.revealed_at.get_value() < READ_MS {
+            return;
+        }
         let (event, out, stage) = self
             .game
             .try_update_value(|x| {
@@ -262,7 +341,7 @@ impl Ctx {
         if self.waiting() == 0 {
             self.deal();
         }
-        self.rest.set(self.waiting() == 0);
+        self.remember();
         self.asked_at.set_value(t);
 
         let ctx = *self;
@@ -278,19 +357,24 @@ impl Ctx {
             },
             Duration::from_millis(1700),
         );
-        if let Some(k) = out.completed {
-            set_timeout(
-                move || {
-                    ctx.sfx("complete", 0);
-                    ctx.finale.set(Some(k));
-                },
-                Duration::from_millis(520),
-            );
+        // 次の問題を読み始める前に、去っていくカードに重ねて出す
+        let finale = out.mastered.map(|k| (k, true));
+        if let Some((cluster, mastered)) = finale.or(out.completed.map(|k| (k, false))) {
+            self.sfx("complete", 0);
+            self.finale_at.set_value(t);
+            self.finale.set(Some(Finale { cluster, mastered }));
+            js::focus(".finale");
+        } else {
+            js::focus(NEXT);
         }
     }
 
     pub fn close_finale(&self) {
+        if now() - self.finale_at.get_value() < FINALE_MS {
+            return;
+        }
         self.finale.set(None);
+        js::focus(NEXT);
         self.asked_at.set_value(now());
     }
 
@@ -330,7 +414,7 @@ impl Ctx {
         self.finale.set(None);
         self.banner.set(None);
         self.flight.set(None);
-        self.rest.set(false);
+        self.revealed_at.set_value(0.);
         self.view.set(View::Feed);
         self.unseen_on_map.update_value(|v| v.retain(|&i| i != idx));
         let mut card = self.make(idx, Why::Wished);
@@ -343,6 +427,9 @@ impl Ctx {
         if self.waiting() == 1 {
             self.deal();
         }
+        self.rest.set(false);
+        self.remember();
+        js::focus(".card.revealed:not([inert]) h2");
         self.tick.update(|n| *n += 1);
         self.sfx("press", 0);
     }
@@ -356,17 +443,22 @@ impl Ctx {
             return self.jump(idx);
         }
         cur.wished.set(Some(idx));
+        // 下に積んであったカードは出さなかったことにする。それが選んだ概念でも出せるように。
+        let stacked = self.waiting() - 1;
         self.cards.update(|c| {
             c.retain(|x| x.seq == cur.seq || x.leaving.get_untracked().is_some());
         });
-        self.game.update_value(|g| g.session.wish = Some(idx));
+        self.game.update_value(|g| {
+            let n = g.session.shown.len().saturating_sub(stacked);
+            g.session.shown.truncate(n);
+            g.session.wish = Some(idx);
+        });
         self.deal();
         self.sfx("press", 0);
     }
 
     fn jump(&self, idx: usize) {
         self.cards.set(vec![]);
-        self.rest.set(false);
         self.game.update_value(|g| {
             g.session.shown.pop();
             g.session.wish = Some(idx);
@@ -378,7 +470,6 @@ impl Ctx {
     pub fn go_ahead(&self) {
         self.ahead.set_value(true);
         self.deal();
-        self.rest.set(self.waiting() == 0);
         self.asked_at.set_value(now());
     }
 

@@ -133,7 +133,44 @@ fn unknown_comes_back_after_a_gap() {
         p.apply(&c, &ev(&c.concepts[i].id, 0., Grade::Recalled));
         i == first && why == Why::Relearn
     });
-    assert_eq!(back, Some(7));
+    assert_eq!(back, Some(6));
+}
+
+/// 知らない語ばかりの人が、同じ数問から出られなくなってはいけない。
+#[test]
+fn honest_beginner_keeps_moving_forward() {
+    let c = many();
+    let mut p = Progress::replay(&c, &[], JST);
+    let mut s = Session::new(3);
+    let today = JST.day(T0);
+    let mut times = vec![0; c.concepts.len()];
+    for n in 1..=30 {
+        let (i, _) = s.next(&c, &p, today, false).unwrap();
+        times[i] += 1;
+        p.apply(&c, &ev(&c.concepts[i].id, 0., Grade::Unknown));
+        assert!(p.seen_count() * 3 >= n * 2, "{n}枚で{}語", p.seen_count());
+    }
+    // 全部「知らなかった」でも、1語3回までで一日が終わる
+    while let Some((i, _)) = s.next(&c, &p, today, false) {
+        times[i] += 1;
+        p.apply(&c, &ev(&c.concepts[i].id, 0., Grade::Unknown));
+    }
+    assert!(times.iter().all(|&t| t == 3), "{times:?}");
+    assert!((0..40).all(|i| p.is_due(i, today + 1)));
+}
+
+#[test]
+fn cluster_is_mastered_only_after_a_week() {
+    let c = small();
+    let e = ["a", "b"].map(|i| ev(i, 0., Grade::Recalled));
+    let mut p = Progress::replay(&c, &e, JST);
+    assert_eq!(p.apply(&c, &ev("a", 3., Grade::Recalled)).mastered, None);
+    assert_eq!(p.apply(&c, &ev("a", 11., Grade::Recalled)).mastered, None);
+    assert_eq!(
+        p.apply(&c, &ev("b", 11., Grade::Recalled)).mastered,
+        Some(0)
+    );
+    assert_eq!(p.apply(&c, &ev("b", 60., Grade::Recalled)).mastered, None);
 }
 
 #[test]
@@ -169,4 +206,29 @@ fn finished_day_stops_unless_asked() {
     let last = s.shown.last().unwrap().0;
     let got = s.next(&c, &p, today, false);
     assert_eq!(got, (last != 1).then_some((1, Why::Wished)));
+}
+
+/// 直前に答えを見た用語の仲間を続けて復習に出すと、思い出したのか見たのか区別できない。
+#[test]
+fn reviews_keep_related_concepts_apart() {
+    let mut cs = vec![];
+    for i in 0..30 {
+        let mut c = concept(&format!("c{i}"), ["k1", "k2"][i % 2]);
+        if i >= 2 && i % 4 < 2 {
+            c["rel"] = json!([["similar", format!("c{}", i - 2)]]);
+        }
+        cs.push(c);
+    }
+    let c = build(cs);
+    let old: Vec<_> = (0..30)
+        .map(|i| ev(&format!("c{i}"), 0., Grade::Recalled))
+        .collect();
+    let mut p = Progress::replay(&c, &old, JST);
+    let mut s = Session::new(5);
+    let today = JST.day(T0 + 9. * DAY);
+    let (first, _) = s.next(&c, &p, today, false).unwrap();
+    p.apply(&c, &ev(&c.concepts[first].id, 9., Grade::Recalled));
+    let (second, _) = s.next(&c, &p, today, false).unwrap();
+    assert_ne!(c.cluster_of[first], c.cluster_of[second]);
+    assert!(c.links[first].iter().all(|l| l.to != second));
 }

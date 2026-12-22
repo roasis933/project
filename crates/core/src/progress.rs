@@ -59,6 +59,10 @@ pub struct State {
     pub last_day: i32,
     pub due_day: i32,
     pub last: Grade,
+    /// `last_day` に「知らなかった」と答えた回数
+    pub misses: u32,
+    /// 「知らなかった」が続いている日数
+    pub missed_days: u32,
     /// 何日空けて思い出せたかの最長。事実なので、その後忘れても減らさない。
     pub proof: i32,
     pub reviews: u32,
@@ -67,6 +71,14 @@ impl State {
     pub fn stage(&self) -> usize {
         STAGES.iter().filter(|d| self.proof >= **d).count()
     }
+    /// その日に「知らなかった」と答え、まだ思い出せていない回数
+    pub fn missed_on(&self, day: i32) -> u32 {
+        if self.last_day == day && self.last == Grade::Unknown && self.mem.is_some() {
+            self.misses
+        } else {
+            0
+        }
+    }
     pub fn retrievability(&self, today: i32) -> f32 {
         self.mem.map_or(0., |m| {
             fsrs::retrievability(m, (today - self.last_day) as f32)
@@ -74,8 +86,25 @@ impl State {
     }
 }
 
+/// 答えられなかった概念を、同じ日に出し直す回数。それ以上は翌日に回す。
+pub const RETRIES: u32 = 2;
+
+/// 同じ日に覚えた概念の復習が一日に固まらないよう、概念ごとに決まった幅だけ前後させる。
+fn spread(id: &str, days: i32) -> i32 {
+    if days < 2 {
+        return days;
+    }
+    let w = (days / 10).max(1);
+    let h = id.bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ b as u32).wrapping_mul(0x0100_0193)
+    });
+    days - w + (h >> 8) as i32 % (2 * w + 1)
+}
+
 /// 紋が1枚塗られる日数。7日と30日は効果測定の区切りと揃えている。
 pub const STAGES: [i32; 4] = [1, 7, 30, 90];
+/// 「身についた」とみなす段階（7日）
+pub const KEPT: usize = 2;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outcome {
@@ -83,9 +112,12 @@ pub struct Outcome {
     /// 前回からの日数（初回は0）
     pub gap: i32,
     pub stage_up: Option<usize>,
+    pub stage_from: usize,
     pub new_links: Vec<usize>,
     /// この回答で全概念が発見された上位概念
     pub completed: Option<usize>,
+    /// この回答で、全概念を7日以上空けて思い出せた上位概念
+    pub mastered: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -130,6 +162,8 @@ impl Progress {
             last_day: day,
             due_day: day,
             last: e.g,
+            misses: 0,
+            missed_days: 0,
             proof: 0,
             reviews: 0,
         });
@@ -173,12 +207,25 @@ impl Progress {
                     s.proof = s.proof.max(gap);
                 }
             }
+            if day != s.last_day {
+                s.misses = 0;
+            }
+            if e.g == Grade::Unknown {
+                s.misses += 1;
+                s.missed_days += (s.misses == 1) as u32;
+            } else {
+                s.missed_days = 0;
+            }
+            // 何日も続けて出てこない概念は、一日に何度も突きつけない
+            let retries = if s.missed_days > 1 { 1 } else { RETRIES };
             s.due_day = match e.g {
-                Grade::Unknown => day,
-                _ => day + mem.stability.round().max(1.) as i32,
+                Grade::Unknown if s.misses <= retries => day,
+                Grade::Unknown => day + 1,
+                _ => day + spread(&e.c, mem.stability.round().max(1.) as i32),
             };
             s.mem = Some(mem);
             out.gap = gap;
+            out.stage_from = before;
             out.stage_up = (s.stage() > before).then(|| s.stage());
         } else {
             // 問いが作り直される前の回答。発見した事実だけを引き継ぐ。
@@ -191,14 +238,19 @@ impl Progress {
         s.reviews += 1;
         self.states[i] = Some(s);
 
+        let k = content.cluster_of[i];
+        let m = &content.members[k];
+        if out.stage_up >= Some(KEPT) {
+            let kept = |&j: &usize| self.states[j].is_some_and(|s| s.stage() >= KEPT);
+            let newly = out.stage_from < KEPT;
+            out.mastered = (newly && m.len() > 1 && m.iter().all(kept)).then_some(k);
+        }
         if first {
             out.new_links = content.links[i]
                 .iter()
                 .map(|l| l.to)
                 .filter(|&j| self.seen(j))
                 .collect();
-            let k = content.cluster_of[i];
-            let m = &content.members[k];
             out.completed = (m.len() > 1 && m.iter().all(|&j| self.seen(j))).then_some(k);
         }
         out

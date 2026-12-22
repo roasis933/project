@@ -4,7 +4,7 @@ mod js;
 mod map;
 mod sheets;
 
-use card::{CardView, Emblem, GRADES};
+use card::{CardView, Emblem, GRADES, SWIPE};
 use em_core::content::{Bundle, Content};
 use em_core::progress::Event;
 use game::{Ctx, View};
@@ -92,9 +92,17 @@ fn App(ctx: Ctx) -> impl IntoView {
             return;
         }
         // ボタンにフォーカスがあるときの決定キーはボタンに譲る
-        let on_button = document()
-            .active_element()
-            .is_some_and(|a| a.tag_name() == "BUTTON");
+        let active = document().active_element();
+        let on = |tag| active.as_ref().is_some_and(|a| a.tag_name() == tag);
+        if key == "Enter" && on("INPUT") {
+            // 評価などの部品はチェックボックスなので、Enter を自分で押下に変える
+            if let Some(el) = active.and_then(|a| a.dyn_into::<web_sys::HtmlElement>().ok()) {
+                e.prevent_default();
+                el.click();
+            }
+            return;
+        }
+        let on_button = on("BUTTON") || on("INPUT");
         let enter = matches!(key.as_str(), " " | "Enter") && !on_button;
         if ctx.finale.get_untracked().is_some() {
             if enter {
@@ -127,6 +135,21 @@ fn App(ctx: Ctx) -> impl IntoView {
     });
     on_cleanup(move || keys.remove());
 
+    // 手前に面が出ている間、後ろは触れず、読み上げもされない
+    let modal = Memo::new(move |_| {
+        ctx.panel.get() || ctx.peek.get().is_some() || ctx.finale.get().is_some()
+    });
+    Effect::new(move |was: Option<bool>| {
+        let on = modal.get();
+        if on && ctx.finale.get_untracked().is_none() {
+            js::focus(".drawer .grip");
+        } else if !on && was == Some(true) && ctx.view.get_untracked() == View::Map
+            || !on && was == Some(true) && ctx.current().is_none()
+        {
+            js::refocus();
+        }
+        on
+    });
     let on_feed = move || ctx.view.get() == View::Feed;
     let flight = move || {
         ctx.flight.get().map(|f| {
@@ -146,9 +169,28 @@ fn App(ctx: Ctx) -> impl IntoView {
             }
         })
     };
+    // 横に引いている間、離すとどの評価になるかを、空いた側に出す
+    let verdict = move || {
+        let d = ctx.drag.get();
+        (d.abs() > 20.).then(|| {
+            let (_, mark, label) = GRADES[if d > 0. { 2 } else { 0 }];
+            let armed = d.abs() > SWIPE;
+            let side = if d > 0. {
+                "verdict right"
+            } else {
+                "verdict left"
+            };
+            view! {
+                <p class=side class:armed=armed>
+                    <b>{mark}</b>
+                    {label}
+                </p>
+            }
+        })
+    };
     view! {
         <main class:mapping=move || !on_feed()>
-            <div class="feed" inert=move || !on_feed()>
+            <div class="feed" inert=move || !on_feed() || modal.get()>
                 <For each=move || ctx.cards.get() key=|c| c.seq let:card>
                     <CardView card />
                 </For>
@@ -157,9 +199,11 @@ fn App(ctx: Ctx) -> impl IntoView {
                 </Show>
             </div>
             <Show when=move || !on_feed()>
-                <map::MapView />
+                <div class="layer" inert=modal>
+                    <map::MapView />
+                </div>
             </Show>
-            <nav>
+            <nav inert=modal>
                 <button
                     aria-label="直前の評価を取り消す"
                     disabled=move || ctx.watch(|g| g.events.is_empty())
@@ -182,7 +226,7 @@ fn App(ctx: Ctx) -> impl IntoView {
                         </svg>
                         {move || {
                             let n = ctx.watch(|g| g.progress.seen_count());
-                            view! { <b class="bump">{n}</b> }
+                            view! { <span>"地図"</span><b class="bump">{n}</b> }
                         }}
                     </Show>
                 </button>
@@ -191,8 +235,9 @@ fn App(ctx: Ctx) -> impl IntoView {
                 </button>
             </nav>
             {flight}
+            {verdict}
             {move || ctx.banner.get().map(|b| view! { <p class="banner" role="status">{b.1}</p> })}
-            {move || ctx.finale.get().map(|k| view! { <sheets::Finale cluster=k /> })}
+            {move || ctx.finale.get().map(|f| view! { <sheets::Finale of=f /> })}
             {move || ctx.peek.get().map(|i| view! { <sheets::Peek idx=i /> })}
             <Show when=move || ctx.panel.get()>
                 <sheets::Panel />

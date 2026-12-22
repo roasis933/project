@@ -22,6 +22,8 @@ web-sys = { version = "0.3", features = [
     "Path2d",
     "Response",
     "PointerEvent",
+    "ScrollBehavior",
+    "ScrollToOptions",
     "WheelEvent",
     "Window",
 ] }

@@ -13,6 +13,12 @@ async function open(page) {
 const reveal = async (page) => {
   await page.locator(`${top} .hit`).first().click();
   await expect(page.locator(".card.revealed .rates").first()).toBeVisible();
+  await page.waitForTimeout(400); // 答えが見えてから少しの間は、評価を受け付けない
+};
+const closeFinale = async (page) => {
+  if (!(await page.locator(".finale").count())) return;
+  await page.waitForTimeout(650);
+  await page.locator(".finale").click();
 };
 const rate = (page, n) => page.locator(`${top}.revealed .rate`).nth(n).click();
 const count = (page) => page.locator(".tray b");
@@ -38,9 +44,7 @@ test("連打しても1枚につき1回答だけ記録される", async ({ page }
   for (let i = 0; i < 12; i++) {
     await reveal(page);
     await rate(page, 2);
-    const finale = page.locator(".finale");
-    await page.waitForTimeout(30);
-    if (await finale.count()) await finale.click();
+    await closeFinale(page);
   }
   await expect.poll(async () => (await events(page)).length).toBe(12);
 });
@@ -86,6 +90,7 @@ test("伏せられた関連を選ぶと、次の問題になる", async ({ page 
     await reveal(page);
     if (await page.locator(`${top}.revealed .chip:not(.seen)`).count()) break;
     await rate(page, 2);
+    await closeFinale(page);
     await page.waitForTimeout(500);
   }
   const chip = page.locator(`${top}.revealed .chip:not(.seen)`).first();
@@ -93,6 +98,7 @@ test("伏せられた関連を選ぶと、次の問題になる", async ({ page 
   await chip.click();
   await expect(chip).toContainText("次に出題します");
   await rate(page, 2);
+  await closeFinale(page);
   await page.waitForTimeout(500);
   await reveal(page);
   // 選んだ先では、いま評価した概念が発見済みの関連として見える
@@ -119,16 +125,19 @@ test("日を空けた想起で紋が塗られ、体系が揃うと一望でき�
     if (await page.locator(".finale").count()) {
       finale = true;
       await expect(page.locator(".finale h2")).toHaveText("小さく確かめる");
-      await page.locator(".finale").click();
+      await closeFinale(page);
     }
   }
   expect(finale).toBe(true);
+  await expect(page.locator(".rest")).toBeVisible();
+  // 開き直しても、終わりの画面が出る
+  await page.reload();
   await expect(page.locator(".rest")).toBeVisible();
   await page.getByRole("button", { name: "先取りして続ける" }).click();
   await expect(page.locator(".card")).toHaveCount(1);
 });
 
-test("地図と記録が開く。書き出した履歴は重複せずに戻せる", async ({ page }) => {
+test("地図と記録が開く。書き出した履歴は重複せずに戻せる", async ({ page, hasTouch }) => {
   await open(page);
   await reveal(page);
   await rate(page, 1);
@@ -137,7 +146,9 @@ test("地図と記録が開く。書き出した履歴は重複せずに戻せ�
   // 最初の発見は地図の中央に来る。触れると詳細が開く
   await page.waitForTimeout(900);
   const { width, height } = page.viewportSize();
-  await page.mouse.click(width / 2, height / 2);
+  if (hasTouch) await page.touchscreen.tap(width / 2, height / 2);
+  else await page.mouse.click(width / 2, height / 2);
+  await page.waitForTimeout(400);
   await expect(page.locator(".drawer h2")).toBeVisible();
   await expect(page.locator(".drawer .status")).toContainText("次の復習は1日後");
   await page.screenshot({ path: `shots/peek-${width}.png` });
@@ -150,15 +161,63 @@ test("地図と記録が開く。書き出した履歴は重複せずに戻せ�
   expect(await events(page)).toHaveLength(1);
 });
 
+test("答えを開いた勢いの連打では、評価が付かない", async ({ page }) => {
+  await open(page);
+  const { width, height } = page.viewportSize();
+  const at = await page.evaluate(() => innerHeight - 58 - 40);
+  await page.mouse.click(width / 2, Math.min(at, height));
+  await page.waitForTimeout(60);
+  await page.mouse.click(width / 2, Math.min(at, height));
+  await page.waitForTimeout(600);
+  await expect(page.locator(`${top}.revealed`)).toHaveCount(1);
+  expect(await events(page)).toHaveLength(0);
+});
+
+test("使いどころを開いても、カードは動かず用語が見えている", async ({ page }) => {
+  await open(page);
+  await reveal(page);
+  await page.locator(`${top}.revealed .more`).click();
+  await page.waitForTimeout(600);
+  await expect(page.locator(`${top}.revealed dl`)).toBeInViewport();
+  await expect(page.locator(`${top}.revealed h2 span`)).toBeInViewport();
+  // 最後の行まで評価ボタンに隠れない
+  const gap = await page.locator(`${top}.revealed`).evaluate((e) => {
+    const y = (s, k) => e.querySelector(s).getBoundingClientRect()[k];
+    return y(".rates", "top") - y("dl", "bottom");
+  });
+  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(await page.locator(`${top}.revealed`).evaluate((e) => e.scrollTop)).toBe(0);
+});
+
+test("知らない語ばかりでも、新しい語へ進む", async ({ page }) => {
+  test.slow();
+  await open(page);
+  for (let i = 0; i < 18; i++) {
+    await reveal(page);
+    await rate(page, 0);
+    await closeFinale(page);
+    await page.waitForTimeout(100);
+  }
+  expect(Number(await count(page).textContent())).toBeGreaterThanOrEqual(12);
+});
+
 test("キーボードだけで回せる", async ({ page, isMobile }) => {
   test.skip(isMobile, "PCのみ");
   await open(page);
   await page.keyboard.press("Space");
   await expect(page.locator(".card.revealed")).toHaveCount(1);
+  await page.waitForTimeout(400);
   await page.keyboard.press("3");
   await expect(count(page)).toHaveText("1");
   await page.keyboard.press("z");
   await expect(count(page)).toHaveText("0");
+  // Tab で評価まで届き、Enter で押せる
+  await expect(page.locator(`${top}.revealed h2`)).toBeFocused();
+  await page.locator(`${top}.revealed .rate input`).first().focus();
+  await page.keyboard.press("Tab");
+  await expect(page.locator(`${top}.revealed .rate input`).nth(1)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(count(page)).toHaveText("1");
 });
 
 test("一度開けば、通信がなくても起動する", async ({ page, context, browserName }) => {
@@ -171,4 +230,53 @@ test("一度開けば、通信がなくても起動する", async ({ page, conte
   await context.setOffline(true);
   await page.goto("./");
   await expect(page.locator(".card").first()).toBeVisible();
+});
+
+test("読み込み直しても、解きかけの問題と選んだ次の問題が残る", async ({ page }) => {
+  await open(page);
+  const q = await page.locator(".card .q").first().textContent();
+  await page.reload();
+  await expect(page.locator(".card .q").first()).toHaveText(q);
+  await reveal(page);
+  const chip = page.locator(`${top}.revealed .chip:not(.seen)`).first();
+  if (await chip.count()) await chip.click();
+  await expect(page.locator(".card")).toHaveCount(2);
+  const next = await page.locator(".card .q").nth(1).textContent();
+  const wished = await chip.count();
+  await page.reload();
+  await expect(page.locator(`${top}.revealed`)).toHaveCount(1);
+  if (wished) await expect(page.locator(".card .q").nth(1)).toHaveText(next);
+  expect(await events(page)).toHaveLength(0);
+});
+
+test("きょう復習に出る用語は、関連でも名前を伏せる", async ({ page }) => {
+  await open(page);
+  const { concepts } = await page.evaluate(() => fetch("content.v1.json").then((r) => r.json()));
+  const old = Date.now() - 60 * 864e5;
+  await page.evaluate((e) => em.put(JSON.stringify(e)), concepts.map((c) => ({ k: c.id, t: old, c: c.id, rev: c.rev ?? 1, g: 2, ms: 1 })));
+  await page.reload();
+  for (let i = 0; i < 6; i++) {
+    await reveal(page);
+    // 見えてよいのは、きょう答え終えた用語だけ
+    const shown = await page.locator(`${top}.revealed .chip.seen b`).allTextContents();
+    const done = (await events(page)).filter((e) => e.t > old).map((e) => concepts.find((c) => c.id === e.c).term);
+    for (const s of shown) expect(done).toContain(s);
+    await rate(page, 2);
+    await closeFinale(page);
+    await page.waitForTimeout(450);
+  }
+});
+
+test("面を閉じたあとの Space は、押したボタンではなく問題に効く", async ({ page, isMobile }) => {
+  test.skip(isMobile, "PCのみ");
+  await open(page);
+  await page.getByRole("button", { name: "記録と設定" }).click();
+  await expect(page.locator(".drawer .grip")).toBeFocused();
+  await page.keyboard.press("Tab");
+  expect(await page.evaluate(() => !!document.activeElement.closest(".drawer"))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".drawer")).toHaveCount(0);
+  await page.keyboard.press("Space");
+  await expect(page.locator(".drawer")).toHaveCount(0);
+  await expect(page.locator(".card.revealed")).toHaveCount(1);
 });

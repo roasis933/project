@@ -67,6 +67,19 @@
       [0, 7, 12, 16, 19].forEach((k, i) => tone(i * 0.08, hz(k), 0.5, 0.1, i % 2 ? "sine" : "triangle")),
   };
 
+  // ---- フォーカス ----
+  let opener;
+  document.addEventListener("focusin", (e) => {
+    if (!e.target.closest(".drawer, .finale")) opener = e.target;
+  });
+  // マウスや指で押したボタンにフォーカスを残すと、次の Space がそのボタンを押し直してしまう
+  document.addEventListener("click", (e) => {
+    if (e.detail > 0 && document.activeElement?.closest("nav, .drawer, .chip, .more")) {
+      document.activeElement.blur();
+      opener = undefined;
+    }
+  });
+
   window.em = {
     load: () => run("readonly", (s) => s.getAll()).then((r) => JSON.stringify(r.sort((a, b) => a.t - b.t))),
     put: (json) => run("readwrite", (s) => void JSON.parse(json).forEach((e) => s.put(e))),
@@ -92,6 +105,9 @@
         SFX[name](n);
       } catch {}
     },
+    focus: (selector) =>
+      requestAnimationFrame(() => document.querySelector(selector)?.focus({ preventScroll: true })),
+    refocus: () => requestAnimationFrame(() => opener?.isConnected && opener.focus({ preventScroll: true })),
     buzz: (ms) => void navigator.vibrate?.(ms),
     reduced: () => reduced.matches,
 

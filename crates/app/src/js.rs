@@ -3,6 +3,12 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
+    /// 次に触るべき場所へフォーカスを移す（読み上げとキーボードのため）
+    #[wasm_bindgen(js_namespace = em)]
+    pub fn focus(selector: &str);
+    /// 手前の面を閉じたら、開く前の場所へ戻す
+    #[wasm_bindgen(js_namespace = em)]
+    pub fn refocus();
     #[wasm_bindgen(js_namespace = em, catch)]
     pub async fn load() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_namespace = em, catch)]
