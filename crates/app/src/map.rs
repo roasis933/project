@@ -208,7 +208,7 @@ fn draw(ctx: Ctx, el: &HtmlCanvasElement, s: &MapState) -> Option<()> {
 fn clamp(s: &mut MapState, el: &HtmlCanvasElement) {
     let (w, h) = (el.client_width() as f64, el.client_height() as f64);
     let (bw, bh) = s.bounds;
-    s.cam.k = s.cam.k.clamp((w / bw).min(h / bh) * 0.8, 2.4);
+    s.cam.k = s.cam.k.clamp((w / bw).min(h / bh) * 0.92, 2.4);
     let k = s.cam.k;
     let keep = |v: f64, size: f64, view: f64| {
         let m = view * 0.5;

@@ -202,18 +202,30 @@ fn check(b: &Bundle, idx: &index::Index, err: &mut Vec<String>, warn: &mut Vec<S
 }
 
 /// 画面の幅に収まらないほど長い複合語の、折り返してよい位置
-const LONG_WORDS: [&str; 6] = [
+const LONG_WORDS: [&str; 12] = [
     "リレーショナル/データベース",
     "ニューラル/ネットワーク",
     "ローリング/ウェーブ",
     "ガベージ/コレクション",
     "リーン/スタートアップ",
     "SQL/インジェクション",
+    "セマンティック/カラー",
+    "スペーシング/スケール",
+    "サービス/ブループリント",
+    "アフィニティ/マッピング",
+    "カード/ソーティング",
+    "ユーザビリティ/テスト",
 ];
 
 /// 文節の切れ目に、折り返してよい印（ゼロ幅スペース）を入れる。
 fn fold_lines(parser: &budoux_phf_rs::Parser, s: &str) -> String {
-    let folded = parser.parse(s).join("\u{200b}").replace('・', "・\u{200b}");
+    let folded = parser
+        .parse(s)
+        .join("\u{200b}")
+        .replace('・', "・\u{200b}")
+        // 開き括弧だけが行末に残らないようにする
+        .replace("（\u{200b}", "\u{200b}（")
+        .replace("「\u{200b}", "\u{200b}「");
     LONG_WORDS.iter().fold(folded, |s, w| {
         s.replace(&w.replace('/', ""), &w.replace('/', "\u{200b}"))
     })

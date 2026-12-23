@@ -214,9 +214,11 @@ impl Session {
             .iter()
             .map(|&i| {
                 let d = c.domain_of[i];
-                let mut w = 1.5 - cover[d].0 / cover[d].1;
+                // 概念の多い分野ばかりにならないよう、分野の大きさで割る
+                let mut w = (1.5 - cover[d].0 / cover[d].1) / cover[d].1;
+                // 教材が増えても、つながりをたどる割合が薄まらないようにする
                 if linked(i) {
-                    w *= 12.;
+                    w *= c.concepts.len() as f32 / 15.;
                 }
                 // 最初の数枚は、聞いたことのある語で遊び方をつかんでもらう
                 if c.concepts[i].easy && p.seen_count() < EASY_CARDS {

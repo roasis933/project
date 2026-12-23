@@ -3,7 +3,7 @@ use em_core::content::{Bundle, Content};
 
 /// 島の並び（縦長の画面向けに2列）
 const COLS: usize = 2;
-const PITCH: (f32, f32) = (620., 560.);
+const PITCH: (f32, f32) = (620., 650.);
 
 pub fn place(b: &mut Bundle) -> Result<(), String> {
     let c = Content::new(b.clone())?;

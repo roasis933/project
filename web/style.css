@@ -105,8 +105,8 @@ main, .layer { position: absolute; inset: 0; overflow: hidden; }
 /* 最初の数枚は、評価の上に一言入る */
 .tipped .body { bottom: calc(var(--bar) + 128px); }
 h2 {
-  font-weight: 800; line-height: 1.22; letter-spacing: -0.015em; overflow-wrap: anywhere;
-  font-size: max(25px, min(50px, calc((min(100vw, 620px) - 52px) / var(--n, 10))));
+  font-weight: 800; line-height: 1.22; letter-spacing: -0.015em; word-break: keep-all; overflow-wrap: anywhere;
+  font-size: max(20px, min(50px, calc((min(100vw, 620px) - 52px) / var(--n, 10))));
 }
 .revealed .body h2 span { animation: pop 0.3s var(--back) backwards; transform-origin: 0 60%; }
 .revealed .en, .revealed .a { animation: fade 0.2s 0.14s backwards; }

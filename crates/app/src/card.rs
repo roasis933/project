@@ -406,7 +406,7 @@ pub fn CardView(card: Card) -> impl IntoView {
      if let Some(b) = body.get_untracked() { scrolled.set(b.scroll_top() > 4) }
      }
     >
-                        <h2 tabindex="-1" style=format!("--n:{}", em_width(&c.term))><span>{c.term.clone()}</span></h2>
+                        <h2 tabindex="-1" style=format!("--n:{}", em_width(&c.term))><span>{c.term.replace('・', "・\u{200b}")}</span></h2>
                         <p class="en">
                             {c.en.clone().filter(|e| *e != c.term)}
                         </p>
