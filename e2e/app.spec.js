@@ -83,6 +83,43 @@ test("横に払うと評価になる。小さな動きでは戻る", async ({ pa
   await expect.poll(async () => (await events(page)).map((e) => e.g)).toEqual([0]);
 });
 
+// マウスでは、ブラウザが指の動きを縦横のスクロールとして奪う問題が見えない。本物のタッチを送って確かめる。
+test("指で払うと評価になり、縦のスクロールも残る", async ({ browser, browserName, baseURL }) => {
+  test.skip(browserName !== "chromium", "タッチの列を送れるのは Chromium だけ");
+  const context = await browser.newContext({ baseURL, viewport: { width: 402, height: 640 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  const drag = async ([x, y], [dx, dy]) => {
+    const send = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    await send("touchStart", [{ x, y }]);
+    for (let i = 1; i <= 8; i++) {
+      await send("touchMove", [{ x: x + (dx * i) / 8, y: y + (dy * i) / 8 }]);
+      await page.waitForTimeout(12);
+    }
+    await send("touchEnd", []);
+    await page.waitForTimeout(500);
+  };
+  const grades = async () => (await events(page)).map((e) => e.g);
+  await open(page);
+  await reveal(page);
+  await page.locator(`${top}.revealed .more`).click();
+  await page.waitForTimeout(500);
+  const body = page.locator(`${top}.revealed .body`);
+  await body.evaluate((b) => b.scrollTo(0, 0));
+  await drag([200, 400], [0, -120]);
+  expect(await body.evaluate((b) => b.scrollTop)).toBeGreaterThan(40);
+  expect(await grades()).toEqual([]);
+  await drag([200, 400], [150, -40]); // 長い本文の上で、少し斜めに
+  await expect.poll(grades).toEqual([2]);
+  await reveal(page);
+  await drag([330, 560], [-150, -30]); // 評価ボタンの上から
+  await expect.poll(grades).toEqual([2, 0]);
+  await drag([200, 400], [120, 0]); // 問いの面では、答えが開くだけ
+  await expect(page.locator(`${top}.revealed .rates`)).toBeVisible();
+  expect(await grades()).toEqual([2, 0]);
+  await context.close();
+});
+
 test("伏せられた関連を選ぶと、次の問題になる", async ({ page }) => {
   await open(page);
   // 関連のあるカードに当たるまで進む

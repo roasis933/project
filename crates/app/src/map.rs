@@ -440,7 +440,7 @@ pub fn MapView() -> impl IntoView {
             [
                 (g.progress.seen_count(), "発見"),
                 (g.progress.link_count(&g.content), "つながり"),
-                (g.progress.kept_count(), "7日後も想起"),
+                (g.progress.kept_count(), "7日後も思い出せた"),
             ]
         })
         .map(|(n, label)| view! { <div><b>{n}</b><span>{label}</span></div> })

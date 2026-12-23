@@ -282,13 +282,17 @@ impl Ctx {
     }
 
     pub fn rate(&self, card: Card, g: Grade) {
+        if now() - self.revealed_at.get_value() >= READ_MS {
+            self.rate_swiped(card, g);
+        }
+    }
+
+    /// 払って評価したとき。連打とは取り違えないので、待たずに受け付ける。
+    pub fn rate_swiped(&self, card: Card, g: Grade) {
         if !card.revealed.get_untracked() || card.leaving.get_untracked().is_some() {
             return;
         }
         let t = now();
-        if t - self.revealed_at.get_value() < READ_MS {
-            return;
-        }
         let (event, out, stage) = self
             .game
             .try_update_value(|x| {

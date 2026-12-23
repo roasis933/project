@@ -34,7 +34,7 @@ pub fn Peek(idx: usize) -> impl IntoView {
             let proof = if s.proof > 0 {
                 format!("最長{}日空けて思い出せた", s.proof)
             } else {
-                "日を空けた想起はまだ".into()
+                "日を空けて思い出した記録はまだありません".into()
             };
             let next = if days <= 0 {
                 "復習どき".into()
@@ -175,7 +175,7 @@ pub fn Panel() -> impl IntoView {
         <div class="veil" on:click=close></div>
         <section class="drawer" role="dialog" aria-label="記録と設定">
             <button class="grip" aria-label="閉じる" on:click=close></button>
-            <h3>"空けた日数と、思い出せた割合"</h3>
+            <h3>"空けた日数と思い出せた割合"</h3>
             <Show
                 when=move || ctx.watch(|g| g.progress.delayed.iter().any(|t| t.n > 0))
                 fallback=|| view! { <p class="note">"明日以降に復習すると、ここに出ます。"</p> }
@@ -236,7 +236,7 @@ pub fn Finale(of: game::Finale) -> impl IntoView {
             on:click=move |_| ctx.close_finale()
         >
             <p class="kicker">
-                {if mastered { "7日以上空けて、すべて思い出せた" } else { "この仲間に、すべて出会った" }}
+                {if mastered { "7日以上空けてすべて思い出せた" } else { "この仲間の用語にすべて出会った" }}
             </p>
             <h2 style=format!("--n:{}", em_width(&k.name))>{k.name.clone()}</h2>
             <ul>
@@ -272,7 +272,7 @@ pub fn Rest() -> impl IntoView {
     };
     view! {
         <section class="rest">
-            <h2>"今日の分は、ここまで"</h2>
+            <h2>"今日の分はここまで"</h2>
             <p>
                 "忘れかけた頃に思い出すと、長く残ります。" <br />
                 {move || format!("明日の復習は{}枚です。", tomorrow())}

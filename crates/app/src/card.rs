@@ -4,8 +4,9 @@ use em_core::content::Link;
 use em_core::emblem;
 use em_core::progress::Grade;
 use em_core::queue::Why;
-use leptos::ev::PointerEvent;
+use leptos::ev::{MouseEvent, PointerEvent, TouchEvent};
 use leptos::prelude::*;
+use std::time::Duration;
 use wasm_bindgen::JsCast;
 
 pub const GRADES: [(Grade, &str, &str); 3] = [
@@ -16,6 +17,22 @@ pub const GRADES: [(Grade, &str, &str); 3] = [
 
 /// 横にこれだけ動かしたら評価とみなす（px）
 pub const SWIPE: f64 = 84.;
+/// 横に払っていると決めるまでの遊び（px）
+const SLOP: f64 = 8.;
+
+/// 指1本の動き
+#[derive(Clone, Copy)]
+struct Swipe {
+    id: i32,
+    x0: f64,
+    y0: f64,
+    /// 横と決まった位置。ここを0として動かすので、動き出しで飛ばない。
+    base: Option<f64>,
+    x: f64,
+    t: f64,
+    /// 直近の速さ（px/ms）
+    v: f64,
+}
 
 #[component]
 pub fn Emblem(#[prop(into)] id: String, stage: usize) -> impl IntoView {
@@ -126,9 +143,11 @@ pub fn CardView(card: Card) -> impl IntoView {
         })
     };
 
-    let start = StoredValue::new(None::<(f64, f64, f64)>);
-    let drag = RwSignal::new(0f64);
+    let touch = StoredValue::new(None::<Swipe>);
     let dragging = RwSignal::new(false);
+    // 払った直後に届くクリックは、指の下のボタンを押したことにしない
+    let swiped = StoredValue::new(false);
+    let root = NodeRef::<leptos::html::Article>::new();
     let pressed = RwSignal::new(false);
     let origin = RwSignal::new((50f64, 70f64));
     let more = RwSignal::new(false);
@@ -152,104 +171,170 @@ pub fn CardView(card: Card) -> impl IntoView {
         top != Some(card.seq)
     };
 
+    // 1フレームごとに動かすのは、この1要素の transform だけにする
+    let place = move |transition: &str, transform: &str| {
+        if let Some(el) = root.get_untracked() {
+            let style = el.unchecked_ref::<web_sys::HtmlElement>().style();
+            let _ = style.set_property("transition", transition);
+            let _ = style.set_property("transform", transform);
+        }
+    };
+    let settle = move || {
+        place("", "");
+        dragging.set(false);
+        ctx.drag.set(0.);
+        set_timeout(move || swiped.set_value(false), Duration::from_millis(60));
+    };
+
     let down = move |e: PointerEvent| {
-        if card.leaving.get_untracked().is_some() {
+        if card.leaving.get_untracked().is_some() || touch.get_value().is_some() {
             return;
         }
         let (x, y) = (e.client_x() as f64, e.client_y() as f64);
+        swiped.set_value(false);
         if !card.revealed.get_untracked() {
             pressed.set(true);
-            if let Some(el) = e.current_target() {
-                let r = el
-                    .unchecked_into::<web_sys::Element>()
-                    .get_bounding_client_rect();
+            if let Some(el) = root.get_untracked() {
+                let r = el.get_bounding_client_rect();
                 origin.set((x - r.left(), y - r.top()));
             }
         }
-        start.set_value(Some((x, y, e.time_stamp())));
+        touch.set_value(Some(Swipe {
+            id: e.pointer_id(),
+            x0: x,
+            y0: y,
+            base: None,
+            x,
+            t: e.time_stamp(),
+            v: 0.,
+        }));
     };
     let moved = move |e: PointerEvent| {
-        let Some((x0, y0, _)) = start.get_value() else {
+        let Some(mut s) = touch.get_value().filter(|s| s.id == e.pointer_id()) else {
             return;
         };
-        if !card.revealed.get_untracked() {
+        if !card.revealed.get_untracked() || card.leaving.get_untracked().is_some() {
             return;
         }
-        let (dx, dy) = (e.client_x() as f64 - x0, e.client_y() as f64 - y0);
-        if !dragging.get_untracked() {
-            if dx.abs() < 12. || dx.abs() < dy.abs() * 1.2 {
-                return;
-            }
-            dragging.set(true);
-            if let Some(el) = e.current_target() {
-                let _ = el
-                    .unchecked_into::<web_sys::Element>()
-                    .set_pointer_capture(e.pointer_id());
+        let (x, t) = (e.client_x() as f64, e.time_stamp());
+        if t > s.t {
+            // 新しい動きほど重く見る。途中で止めれば0へ、払えばその速さへ寄る。
+            let k = 1. - (-(t - s.t) / 30.).exp();
+            s.v += ((x - s.x) / (t - s.t) - s.v) * k;
+            (s.x, s.t) = (x, t);
+        }
+        if s.base.is_none() {
+            let (dx, dy) = (x - s.x0, e.client_y() as f64 - s.y0);
+            if dx.abs() >= SLOP && dx.abs() > dy.abs() {
+                s.base = Some(s.x0 + SLOP * dx.signum());
+                swiped.set_value(true);
+                dragging.set(true);
+                if let Some(el) = root.get_untracked() {
+                    let _ = el.set_pointer_capture(e.pointer_id());
+                }
             }
         }
-        drag.set(dx);
-        ctx.drag.set(dx);
+        touch.set_value(Some(s));
+        if let Some(base) = s.base {
+            let dx = x - base;
+            place(
+                "none",
+                &format!("translateX({dx}px) rotate({}deg)", dx * 0.012),
+            );
+            ctx.drag.set(dx);
+        }
+    };
+    // 横に払っている間は、本文の縦スクロールを始めさせない
+    let hold = move |e: TouchEvent| {
+        if dragging.get_untracked() && e.cancelable() {
+            e.prevent_default();
+        }
     };
     let up = move |e: PointerEvent| {
-        pressed.set(false);
-        let Some((x0, y0, t0)) = start.get_value() else {
+        let Some(s) = touch.get_value().filter(|s| s.id == e.pointer_id()) else {
             return;
         };
-        start.set_value(None);
-        let (dx, dy) = (e.client_x() as f64 - x0, e.client_y() as f64 - y0);
+        touch.set_value(None);
+        pressed.set(false);
+        let x = e.client_x() as f64;
         if !card.revealed.get_untracked() {
-            // SNSの癖で上に払っても次へ進める
-            if dy < -40. {
+            // 問いの面では、上や横に払っても答えを見られる
+            if e.client_y() as f64 - s.y0 < -40. || (x - s.x0).abs() > 40. {
                 ctx.reveal(card);
             }
             return;
         }
-        if dragging.get_untracked() {
+        let Some(base) = s.base else { return };
+        let dx = x - base;
+        // 止めてから離したら、その前の速さは数えない
+        let v = if e.time_stamp() - s.t > 80. { 0. } else { s.v };
+        // 離したあとも少し滑ると考えて、行き先で決める。引き戻していれば取りやめ。
+        let to = dx + v * 130.;
+        if to.abs() > SWIPE && to * dx > 0. {
+            let width = root
+                .get_untracked()
+                .map_or(400., |el| el.client_width() as f64);
+            let ms = ((width * 1.25 - dx.abs()) / v.abs().max(1.4)).clamp(170., 300.);
+            let side = dx.signum();
+            place(
+                &format!("transform {ms:.0}ms cubic-bezier(0.25, 0.5, 0.6, 1)"),
+                &format!("translateX({}%) rotate({}deg)", side * 125., side * 9.),
+            );
+            let g = if dx > 0. {
+                Grade::Recalled
+            } else {
+                Grade::Unknown
+            };
+            ctx.rate_swiped(card, g);
             dragging.set(false);
             ctx.drag.set(0.);
-            let fast = dx.abs() > 36. && dx.abs() / (e.time_stamp() - t0).max(1.) > 0.55;
-            if dx.abs() > SWIPE || fast {
-                let g = if dx > 0. {
-                    Grade::Recalled
-                } else {
-                    Grade::Unknown
-                };
-                ctx.rate(card, g);
-            }
-            if card.leaving.get_untracked().is_none() {
-                drag.set(0.);
-            }
+        } else {
+            settle();
         }
     };
-    let cancel = move |_: PointerEvent| {
-        pressed.set(false);
-        start.set_value(None);
-        dragging.set(false);
-        drag.set(0.);
-        ctx.drag.set(0.);
+    let cancel = move |e: PointerEvent| {
+        if touch.get_value().is_some_and(|s| s.id == e.pointer_id()) {
+            touch.set_value(None);
+            pressed.set(false);
+            settle();
+        }
     };
+    let click = move |e: MouseEvent| {
+        if swiped.get_value() {
+            e.prevent_default();
+            e.stop_propagation();
+        }
+    };
+    // 本文が収まっているなら縦に送る必要がない。斜めに払っても横の動きとして受け取る。
+    let fits = RwSignal::new(false);
+    Effect::new(move |_| {
+        more.track();
+        if card.revealed.get() {
+            request_animation_frame(move || {
+                if let Some(b) = body.get_untracked() {
+                    fits.set(b.scroll_height() <= b.client_height() + 1);
+                }
+            });
+        }
+    });
 
     let style = {
         let color = domain.color.clone();
         move || {
             let (x, y) = origin.get();
-            format!(
-                "--c:{color};--x:{x}px;--y:{y}px;--dx:{}px;z-index:{}",
-                drag.get(),
-                card.z
-            )
+            format!("--c:{color};--x:{x}px;--y:{y}px;z-index:{}", card.z)
         }
     };
     let hint = if card.nth == 0 {
-        "専門用語を思い出す練習です。頭の中で答えて、タップ"
+        "用語を思い出す練習です。頭の中で答えてからタップ"
     } else {
-        "思い浮かべて、タップ"
+        "答えを思い浮かべてタップ"
     };
     // 使い方は、必要になる場面で一つずつ伝える
     let tip = match card.nth {
-        0 => Some("答えを見る前に、頭の中で出ていましたか？"),
-        1 => Some("×と△の用語は、また出します。正直なほど近道です"),
-        2 => Some("右に払うと○、左に払うと×でも答えられます"),
+        0 => Some("答えを見る前に思い出せていましたか？"),
+        1 => Some("×と△の用語はまた出ます。正直に選ぶのが近道です"),
+        2 => Some("カードを右に払うと○、左に払うと×になります"),
         _ => None,
     };
     let status = match card.why {
@@ -270,6 +355,8 @@ pub fn CardView(card: Card) -> impl IntoView {
     view! {
             <article
                 class="card"
+                node_ref=root
+                class:fits=fits
                 class:tipped=tip.is_some()
                 inert=under
                 class:revealed=card.revealed
@@ -283,6 +370,8 @@ pub fn CardView(card: Card) -> impl IntoView {
                 on:pointermove=moved
                 on:pointerup=up
                 on:pointercancel=cancel
+                on:touchmove=hold
+                on:click:capture=click
             >
                 <svg class="shape" viewBox="0 0 50 50" aria-hidden="true">
                     <path d=emblem::tile_path(domain.shape, 0, 0., 0.) />
@@ -352,10 +441,7 @@ pub fn CardView(card: Card) -> impl IntoView {
                             .into_iter()
                             .map(|(g, mark, label)| {
                                 view! {
-                                    <label
-                                        class="rate"
-                                        on:pointerdown=|e| e.stop_propagation()
-                                    >
+                                    <label class="rate">
                                         <b>{mark}</b>
                                         <span>{label}</span>
                                         <kbd>{g as u8 + 1}</kbd>

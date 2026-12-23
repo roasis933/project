@@ -170,12 +170,14 @@ fn App(ctx: Ctx) -> impl IntoView {
         })
     };
     // 横に引いている間、離すとどの評価になるかを、空いた側に出す
-    let verdict = move || {
+    let pulled = Memo::new(move |_| {
         let d = ctx.drag.get();
-        (d.abs() > 20.).then(|| {
-            let (_, mark, label) = GRADES[if d > 0. { 2 } else { 0 }];
-            let armed = d.abs() > SWIPE;
-            let side = if d > 0. {
+        (d.abs() > 20.).then_some((d > 0., d.abs() > SWIPE))
+    });
+    let verdict = move || {
+        pulled.get().map(|(right, armed)| {
+            let (_, mark, label) = GRADES[if right { 2 } else { 0 }];
+            let side = if right {
                 "verdict right"
             } else {
                 "verdict left"

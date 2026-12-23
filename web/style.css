@@ -31,13 +31,12 @@ main, .layer { position: absolute; inset: 0; overflow: hidden; }
 /* ---- カード ---- */
 .card {
   position: absolute; inset: 0; overflow: hidden; background: var(--c);
-  transform: translateX(var(--dx, 0)) rotate(calc(var(--dx, 0px) / 1px * 0.012deg));
   transform-origin: 50% 120%;
   transition: transform 0.28s var(--out);
   touch-action: none; will-change: transform; contain: strict; overflow: clip;
 }
-.card.revealed { touch-action: pan-y; }
-.card.dragging { transition: none; }
+.card.revealed, .card.revealed * { touch-action: pan-y; }
+.card.fits, .card.fits * { touch-action: none; }
 .card + .card .shape { transform: scale(0.8); }
 .card.out-l, .card.out-r, .card.out-u { transition: transform 0.3s cubic-bezier(0.5, 0, 0.9, 0.6); pointer-events: none; }
 .card.out-l { transform: translateX(-125%) rotate(-9deg); }
@@ -79,7 +78,8 @@ main, .layer { position: absolute; inset: 0; overflow: hidden; }
   position: absolute; top: calc(var(--top) + 40px); left: var(--pad); right: calc(var(--pad) + 96px); max-width: 500px;
   font-size: 15px; font-weight: 700; line-height: 1.55; word-break: keep-all; overflow-wrap: anywhere; line-break: strict;
 }
-.revealed .sheet { visibility: visible; pointer-events: auto; animation: wipe 0.36s var(--out) both; }
+/* 広がり終えたら切り抜きを外す。残すと、払うたびに全面を描き直す */
+.revealed .sheet { visibility: visible; pointer-events: auto; clip-path: none; animation: wipe 0.36s var(--out) backwards; }
 @keyframes wipe {
   from { clip-path: circle(20px at var(--x) var(--y)); }
   to { clip-path: circle(150vmax at var(--x) var(--y)); }
@@ -90,7 +90,7 @@ main, .layer { position: absolute; inset: 0; overflow: hidden; }
 .emblem path.on { fill: var(--ink); }
 .revealed .mark path {
   transform-box: view-box; transform-origin: 50px 50px;
-  animation: assemble 0.42s calc(0.08s + var(--i) * 0.045s) var(--back) both;
+  animation: assemble 0.42s calc(0.08s + var(--i) * 0.045s) var(--back) backwards;
 }
 @keyframes assemble { from { transform: scale(2.3) rotate(70deg); opacity: 0; } }
 
@@ -108,8 +108,8 @@ h2 {
   font-weight: 800; line-height: 1.22; letter-spacing: -0.015em; overflow-wrap: anywhere;
   font-size: max(25px, min(50px, calc((min(100vw, 620px) - 52px) / var(--n, 10))));
 }
-.revealed .body h2 span { animation: pop 0.3s var(--back) both; transform-origin: 0 60%; }
-.revealed .en, .revealed .a { animation: fade 0.2s 0.14s both; }
+.revealed .body h2 span { animation: pop 0.3s var(--back) backwards; transform-origin: 0 60%; }
+.revealed .en, .revealed .a { animation: fade 0.2s 0.14s backwards; }
 .body h2:focus, .finale:focus { outline: none; }
 .body h2 { border-bottom: 1px solid transparent; }
 .body.scrolled h2 { border-color: var(--line); }
@@ -167,8 +167,8 @@ kbd { display: none; font: 600 11px/1 ui-monospace, Consolas, monospace; }
 .rate b { font-size: 25px; line-height: 1; font-weight: 700; }
 .rate span { font-size: 13px; font-weight: 700; line-height: 1.3; }
 .rate input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.001; cursor: pointer; }
-.rate:active { background: var(--ink); color: #fff; transform: scale(0.95); }
-@media (hover: hover) { .rate:hover { background: #e2e4ea; } .rate:active { background: var(--ink); } }
+.card:not(.dragging) .rate:active { background: var(--ink); color: #fff; transform: scale(0.95); }
+@media (hover: hover) { .rate:hover { background: #e2e4ea; } .card:not(.dragging) .rate:active { background: var(--ink); } }
 
 /* ---- 下のバー ---- */
 nav {
