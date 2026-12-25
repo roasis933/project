@@ -1,11 +1,13 @@
 //! Knowledge Index の読み取り。表記の列挙までを行い、複合表記の分解はしない。
 //! （「単体・結合・E2Eテスト」を何枚に分けるかは、教材側の `src` で表す）
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 pub struct Index {
     /// (分野名, 表記)
     pub sections: Vec<(String, Vec<String>)>,
+    /// 表記 → 重要度（1〜5）。属性のない表記は入らない。
+    pub importance: BTreeMap<String, u8>,
 }
 
 impl Index {
@@ -14,15 +16,52 @@ impl Index {
     }
 }
 
+/// 表記のあとの属性「|粒度|難易度|重要度|目的」の書式を説明する行の見出し
+const LEGEND: &str = "属性形式";
+
 pub fn parse(text: &str) -> Index {
     let text = text.replace('\\', "");
+    let mut importance = BTreeMap::new();
     let sections = text
         .lines()
         .filter(|l| !l.starts_with('#'))
         .filter_map(|l| l.trim().split_once('：'))
-        .map(|(name, body)| (name.trim().to_string(), split(body)))
+        .filter(|(name, _)| name.trim() != LEGEND)
+        .map(|(name, body)| {
+            let items = split(body).into_iter().map(|item| {
+                let (term, rank) = strip_attributes(&item);
+                if let Some(r) = rank {
+                    importance.insert(term.to_string(), r);
+                }
+                term.to_string()
+            });
+            (name.trim().to_string(), items.collect())
+        })
         .collect();
-    Index { sections }
+    Index {
+        sections,
+        importance,
+    }
+}
+
+/// 末尾の属性を外し、重要度を取り出す。書式に合わなければ表記の一部とみなし、差分で気づけるようにする。
+fn strip_attributes(item: &str) -> (&str, Option<u8>) {
+    let mut parts = item.rsplitn(5, '|').map(str::trim);
+    let (purpose, rank, level, grain) = (parts.next(), parts.next(), parts.next(), parts.next());
+    let within = |s: Option<&str>, max: u8| {
+        s.and_then(|s| s.parse::<u8>().ok())
+            .filter(|n| (1..=max).contains(n))
+    };
+    match (parts.next(), within(rank, 5)) {
+        (Some(term), Some(r))
+            if matches!(purpose, Some("L" | "E" | "M"))
+                && within(level, 3).is_some()
+                && within(grain, 3).is_some() =>
+        {
+            (term, Some(r))
+        }
+        _ => (item, None),
+    }
 }
 
 /// 括弧の外にある読点だけで区切る
@@ -83,6 +122,20 @@ mod tests {
         );
         let e: Vec<_> = i.entries().collect();
         assert_eq!(e, ["量子化（Q4_K、Q5_K）", "単体・結合テスト", "VRAM"]);
+    }
+
+    #[test]
+    fn attributes_are_not_part_of_the_term() {
+        let i = parse(
+            "属性形式：知識名|G|D|I|P。G=粒度
+
+AI：量子化（Q4、Q5）|1|3|4|L、VRAM、乙|1|9|4|L
+",
+        );
+        let e: Vec<_> = i.entries().collect();
+        assert_eq!(e, ["量子化（Q4、Q5）", "VRAM", "乙|1|9|4|L"]);
+        assert_eq!(i.importance.get("量子化（Q4、Q5）"), Some(&4));
+        assert_eq!(i.importance.len(), 1);
     }
 
     #[test]

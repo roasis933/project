@@ -42,6 +42,9 @@ pub enum Why {
 /// 始めたばかりのとき、身近な語を優先する枚数
 const EASY_CARDS: usize = 5;
 
+/// Knowledge Index の重要度ごとの、新規の出やすさ。先頭は重要度が不明なもの。
+const RANK_WEIGHT: [f32; 6] = [1., 0.25, 0.4, 0.7, 1., 1.5];
+
 struct Rng(u64);
 impl Rng {
     fn unit(&mut self) -> f32 {
@@ -216,6 +219,7 @@ impl Session {
                 let d = c.domain_of[i];
                 // 概念の多い分野ばかりにならないよう、分野の大きさで割る
                 let mut w = (1.5 - cover[d].0 / cover[d].1) / cover[d].1;
+                w *= RANK_WEIGHT[c.concepts[i].rank.min(5) as usize];
                 // 教材が増えても、つながりをたどる割合が薄まらないようにする
                 if linked(i) {
                     w *= c.concepts.len() as f32 / 15.;

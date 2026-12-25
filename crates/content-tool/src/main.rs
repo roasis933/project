@@ -175,7 +175,8 @@ fn check(b: &Bundle, idx: &index::Index, err: &mut Vec<String>, warn: &mut Vec<S
             }
         }
         let run = shared_run(&c.term, &c.q);
-        if count(&run) >= 3 {
+        // 英文の空欄問題では、英字が少し重なるのは避けられない
+        if count(&run) >= if run.is_ascii() { 5 } else { 3 } {
             warn.push(format!("{id}: 問いと用語が「{run}」を共有しています"));
         }
         if !c.q.ends_with('？') {
@@ -226,9 +227,23 @@ fn fold_lines(parser: &budoux_phf_rs::Parser, s: &str) -> String {
         // 開き括弧だけが行末に残らないようにする
         .replace("（\u{200b}", "\u{200b}（")
         .replace("「\u{200b}", "\u{200b}「");
-    LONG_WORDS.iter().fold(folded, |s, w| {
+    let folded = LONG_WORDS.iter().fold(folded, |s, w| {
         s.replace(&w.replace('/', ""), &w.replace('/', "\u{200b}"))
-    })
+    });
+    keep_latin_words(&folded)
+}
+
+/// 英単語や「1,000」の途中では折り返さない
+fn keep_latin_words(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let latin = |i: Option<usize>| {
+        i.and_then(|i| c.get(i))
+            .is_some_and(|c| c.is_ascii_graphic() || *c == '＿')
+    };
+    (0..c.len())
+        .filter(|&i| c[i] != '\u{200b}' || !(latin(i.checked_sub(1)) && latin(Some(i + 1))))
+        .map(|i| c[i])
+        .collect()
 }
 
 fn sources(c: &Concept) -> Vec<String> {
@@ -240,9 +255,15 @@ fn sources(c: &Concept) -> Vec<String> {
 }
 
 fn verified() -> Result<Bundle, String> {
-    let b = load()?;
+    let mut b = load()?;
     let (mut err, mut warn) = (vec![], vec![]);
-    check(&b, &index::parse(&read(INDEX)?), &mut err, &mut warn);
+    let idx = index::parse(&read(INDEX)?);
+    check(&b, &idx, &mut err, &mut warn);
+    for c in &mut b.concepts {
+        let src = sources(c);
+        let ranks = src.iter().filter_map(|s| idx.importance.get(s));
+        c.rank = ranks.max().copied().unwrap_or(0);
+    }
     let lock: Lock = match fs::read_to_string(LOCK) {
         Ok(s) => serde_json::from_str(&s).map_err(|e| format!("{LOCK}: {e}"))?,
         Err(_) => Lock::new(),
@@ -360,6 +381,16 @@ mod tests {
         assert_eq!(lock_errors(json!({"q": "別の問い？", "rev": 2})), 0);
         assert_eq!(lock_errors(json!({"id": "b"})), 1);
         assert_eq!(lock_errors(json!({"id": "b", "was": ["a"]})), 0);
+    }
+
+    #[test]
+    fn latin_words_stay_whole() {
+        let z = '\u{200b}';
+        let s = format!("{z}con{z}fig、{z}1,{z}000{z}件 the{z} ＿{z}＿s{z}");
+        assert_eq!(
+            keep_latin_words(&s),
+            format!("{z}config、{z}1,000{z}件 the{z} ＿＿s{z}")
+        );
     }
 
     #[test]

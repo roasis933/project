@@ -62,6 +62,9 @@ impl RelKind {
 fn one() -> u32 {
     1
 }
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
 fn is_one(n: &u32) -> bool {
     *n == 1
 }
@@ -72,6 +75,7 @@ pub struct Concept {
     /// 不変。表記やカテゴリが変わっても変えない。
     pub id: String,
     pub term: String,
+    /// 別の言語での表記。日本語の用語なら英語、英単語なら日本語の意味。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub en: Option<String>,
     /// 正解とみなす別名・略語
@@ -102,6 +106,9 @@ pub struct Concept {
     /// 聞いたことがありそうな語。始めたばかりの数枚に使う。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub easy: bool,
+    /// Knowledge Index の重要度（1〜5）。ビルド時に入れる。0は不明。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rank: u8,
     /// 地図上の座標。ビルド時に計算する。
     #[serde(default)]
     pub x: f32,
